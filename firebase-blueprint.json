@@ -1,0 +1,180 @@
+{
+  "entities": {
+    "AthleteCloudProfile": {
+      "title": "AthleteCloudProfile",
+      "description": "Private athlete profile, biometric stats, XP progression, and weekly goals synced to Cloud Firestore.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Auth UID matching the document ID."
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80,
+          "description": "Athlete display name."
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "maxLength": 160,
+          "description": "Private athlete email address (PII restricted to owner)."
+        },
+        "age": {
+          "type": "number",
+          "description": "Athlete age in years (10 to 110)."
+        },
+        "heightCm": {
+          "type": "number",
+          "description": "Athlete height in centimeters (100 to 250)."
+        },
+        "weightKg": {
+          "type": "number",
+          "description": "Athlete weight in kilograms (30 to 250)."
+        },
+        "gender": {
+          "type": "string",
+          "enum": ["masculino", "feminino", "outro"],
+          "description": "Athlete gender category."
+        },
+        "level": {
+          "type": "number",
+          "description": "Current gamified athlete level (1 to 100)."
+        },
+        "xp": {
+          "type": "number",
+          "description": "Total accumulated experience points."
+        },
+        "totalDistanceKm": {
+          "type": "number",
+          "description": "Total distance covered in kilometers."
+        },
+        "weeklyTargetKm": {
+          "type": "number",
+          "description": "Weekly target running distance in kilometers."
+        },
+        "weeklyTargetSessions": {
+          "type": "number",
+          "description": "Weekly target number of workout sessions."
+        },
+        "conqueredSectorsCount": {
+          "type": "number",
+          "description": "Number of tactical map sectors conquered."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Immutable server timestamp when the cloud profile was created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of the last profile update."
+        }
+      },
+      "required": [
+        "uid",
+        "name",
+        "age",
+        "heightCm",
+        "weightKg",
+        "gender",
+        "level",
+        "xp",
+        "totalDistanceKm",
+        "weeklyTargetKm",
+        "weeklyTargetSessions",
+        "conqueredSectorsCount",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "CloudWorkoutRecord": {
+      "title": "CloudWorkoutRecord",
+      "description": "Immutable completed running session telemetry synced under an athlete's private subcollection.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Auth UID of the athlete who completed the workout."
+        },
+        "levelId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Identifier of the training mission level."
+        },
+        "levelTitle": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120,
+          "description": "Human-readable mission title."
+        },
+        "distanceMeters": {
+          "type": "number",
+          "description": "Total workout distance in meters (0 to 500000)."
+        },
+        "elapsedSeconds": {
+          "type": "number",
+          "description": "Total active duration in seconds (0 to 172800)."
+        },
+        "avgPaceMinKm": {
+          "type": "number",
+          "description": "Average pace in minutes per kilometer (0 to 60)."
+        },
+        "maxSpeedKmh": {
+          "type": "number",
+          "description": "Peak speed reached in km/h (0 to 60)."
+        },
+        "xpEarned": {
+          "type": "number",
+          "description": "XP awarded for this workout (0 to 100000)."
+        },
+        "caloriesBurned": {
+          "type": "number",
+          "description": "Estimated calories burned (0 to 50000)."
+        },
+        "orbsCollected": {
+          "type": "number",
+          "description": "Number of tactical XP orbs collected (0 to 1000)."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Immutable server timestamp when the workout was synced."
+        }
+      },
+      "required": [
+        "ownerId",
+        "levelId",
+        "levelTitle",
+        "distanceMeters",
+        "elapsedSeconds",
+        "avgPaceMinKm",
+        "maxSpeedKmh",
+        "xpEarned",
+        "caloriesBurned",
+        "orbsCollected",
+        "createdAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/AthleteCloudProfile" },
+      "description": "Owner-only athlete profile document containing private biometrics, email PII, XP level, and weekly goals."
+    },
+    "/users/{userId}/workouts/{workoutId}": {
+      "schema": { "$ref": "#/entities/CloudWorkoutRecord" },
+      "description": "Owner-only subcollection of immutable completed workout sessions anchored to the parent athlete profile."
+    }
+  }
+}

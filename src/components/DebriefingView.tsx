@@ -1,9 +1,10 @@
-import React, { useRef, useEffect, useState } from 'react';
-import { Trophy, Share2, Download, Zap, Flame, Shield, ArrowLeft, CheckCircle, Calendar, Clock, MapPin, Activity, X, Sparkles, Instagram, Camera } from 'lucide-react';
+import React, { useRef, useEffect, useState, useMemo } from 'react';
+import { Trophy, Share2, Download, Zap, Flame, Shield, ArrowLeft, CheckCircle, Calendar, Clock, MapPin, Activity, X, Sparkles, Instagram, Camera, Bot, Volume2, AlertTriangle, Heart, Gauge, Compass } from 'lucide-react';
 import confetti from 'canvas-confetti';
 import { WorkoutStats, TrainingLevel, LevelUpEvent } from '../types';
 import { formatPace, formatTime } from '../utils/geo';
 import { tacticalAudio } from '../utils/audio';
+import { analyzeWorkoutForCoachDebrief } from '../utils/coachDebriefAnalysis';
 import { ConqueredSegmentsView } from './ConqueredSegmentsView';
 import { HistoricalComparisonCard } from './HistoricalComparisonCard';
 import { LevelUpCelebrationModal } from './LevelUpCelebrationModal';
@@ -15,6 +16,7 @@ interface DebriefingViewProps {
   level: TrainingLevel;
   levelUpEvent?: LevelUpEvent | null;
   athleteName?: string;
+  athleteAge?: number;
   onClose: () => void;
   onShareToCommunityCamera?: (stats: WorkoutStats) => void;
   theme?: 'dark' | 'light';
@@ -25,6 +27,7 @@ export const DebriefingView: React.FC<DebriefingViewProps> = ({
   level,
   levelUpEvent,
   athleteName,
+  athleteAge = 28,
   onClose,
   onShareToCommunityCamera,
   theme = 'dark',
@@ -37,6 +40,31 @@ export const DebriefingView: React.FC<DebriefingViewProps> = ({
   const [showLevelUpModal, setShowLevelUpModal] = useState<boolean>(false);
   const [showInstagramModal, setShowInstagramModal] = useState<boolean>(false);
   const [showSocialShareModal, setShowSocialShareModal] = useState<boolean>(false);
+
+  const coachFeedback = useMemo(
+    () =>
+      analyzeWorkoutForCoachDebrief({
+        stats,
+        level,
+        athleteName,
+        athleteAge,
+        borgPse,
+      }),
+    [stats, level, athleteName, athleteAge, borgPse]
+  );
+
+  const handleSpeakCoachDebrief = () => {
+    const currentSettings = tacticalAudio.getSettings();
+    if (!currentSettings.enabled) {
+      tacticalAudio.updateSettings({ enabled: true });
+    }
+    tacticalAudio.speakTacticalCoach(coachFeedback.spokenSummary, {
+      category: 'system',
+      priority: 'high',
+      interrupt: true,
+      ignoreCategoryFilter: true,
+    });
+  };
 
   const workoutSharePayload: SocialSharePayload = {
     kind: 'workout',
@@ -459,6 +487,216 @@ export const DebriefingView: React.FC<DebriefingViewProps> = ({
               </span>
               <p className={`text-xs font-black ${isLight ? 'text-orange-700' : 'text-cyan-300'}`}>🏆 Top 3 Regional Conquistado!</p>
             </div>
+          </div>
+        </div>
+      </div>
+
+      {/* FEEDBACK PERSONALIZADO DO COACH BASEADO NA TELEMETRIA DO TREINO */}
+      <div
+        className={`relative overflow-hidden rounded-3xl p-6 border space-y-5 transition-all ${
+          coachFeedback.overallRating === 'alerta'
+            ? isLight
+              ? 'bg-rose-50/70 border-rose-300 text-slate-900 shadow-md'
+              : 'bg-slate-900 border-rose-500/50 text-white shadow-[0_0_40px_rgba(244,63,94,0.16)]'
+            : coachFeedback.overallRating === 'atencao'
+              ? isLight
+                ? 'bg-amber-50/70 border-amber-300 text-slate-900 shadow-md'
+                : 'bg-slate-900 border-amber-500/50 text-white shadow-[0_0_40px_rgba(245,158,11,0.14)]'
+              : isLight
+                ? 'bg-white border-emerald-300 text-slate-900 shadow-md'
+                : 'bg-slate-900 border-cyan-500/40 text-white shadow-[0_0_40px_rgba(6,182,212,0.15)]'
+        }`}
+      >
+        <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-4">
+          <div className="flex items-start gap-3.5">
+            <div
+              className={`p-3 rounded-2xl border shrink-0 ${
+                coachFeedback.overallRating === 'alerta'
+                  ? 'bg-rose-500/20 border-rose-500/40 text-rose-400'
+                  : coachFeedback.overallRating === 'atencao'
+                    ? 'bg-amber-500/20 border-amber-500/40 text-amber-400'
+                    : isLight
+                      ? 'bg-orange-100 border-orange-300 text-orange-600'
+                      : 'bg-cyan-500/20 border-cyan-400/40 text-cyan-300'
+              }`}
+            >
+              <Bot className="w-6 h-6" />
+            </div>
+            <div className="space-y-1">
+              <div className="flex flex-wrap items-center gap-2">
+                <span
+                  className={`text-[10px] font-mono font-black px-2.5 py-0.5 rounded uppercase tracking-wider border ${
+                    coachFeedback.overallRating === 'alerta'
+                      ? 'bg-rose-500/20 border-rose-500/40 text-rose-500 dark:text-rose-300'
+                      : coachFeedback.overallRating === 'atencao'
+                        ? 'bg-amber-500/20 border-amber-500/40 text-amber-700 dark:text-amber-300'
+                        : coachFeedback.overallRating === 'excelente'
+                          ? 'bg-emerald-500/20 border-emerald-500/40 text-emerald-700 dark:text-emerald-300'
+                          : isLight
+                            ? 'bg-sky-100 border-sky-300 text-sky-700'
+                            : 'bg-cyan-950 border-cyan-500/40 text-cyan-300'
+                  }`}
+                >
+                  COACH DEBRIEF · {coachFeedback.ratingLabel}
+                </span>
+                <span className={`text-[11px] font-mono ${isLight ? 'text-slate-500' : 'text-slate-400'}`}>
+                  Baseado em pace, splits, FC ({coachFeedback.metrics.hrZoneCode}) &amp; Borg {borgPse}/10
+                </span>
+              </div>
+              <h2 className="text-lg sm:text-xl font-black tracking-tight">
+                {coachFeedback.headline}
+              </h2>
+            </div>
+          </div>
+
+          <button
+            type="button"
+            onClick={handleSpeakCoachDebrief}
+            className={`px-3.5 py-2 rounded-xl text-xs font-mono font-bold border flex items-center gap-2 shrink-0 transition cursor-pointer ${
+              isLight
+                ? 'bg-slate-900 hover:bg-orange-500 text-white border-slate-800'
+                : 'bg-cyan-500/15 hover:bg-cyan-400 hover:text-slate-950 text-cyan-300 border-cyan-400/40'
+            }`}
+            title="Ouvir a análise personalizada do Coach por voz"
+          >
+            <Volume2 className="w-4 h-4" />
+            <span>Ouvir Feedback</span>
+          </button>
+        </div>
+
+        {/* Personalized Coach Narrative Message */}
+        <div
+          className={`p-4 rounded-2xl border text-sm leading-relaxed ${
+            isLight
+              ? 'bg-white/90 border-slate-200 text-slate-700'
+              : 'bg-slate-950/80 border-slate-800 text-slate-200'
+          }`}
+        >
+          &ldquo;{coachFeedback.summaryMessage}&rdquo;
+        </div>
+
+        {/* Key Telemetry Summary Strip */}
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 font-mono">
+          <div
+            className={`p-3 rounded-xl border ${
+              isLight ? 'bg-slate-50 border-slate-200' : 'bg-slate-950/70 border-slate-800'
+            }`}
+          >
+            <span className="text-[10px] uppercase text-slate-400 flex items-center gap-1">
+              <Gauge className="w-3 h-3" /> Variação de Pace
+            </span>
+            <p className="text-sm font-black mt-0.5">
+              ±{coachFeedback.metrics.paceStdDevSec}s/km{' '}
+              <span className="text-[10px] font-semibold opacity-75">
+                (CV {coachFeedback.metrics.paceCvPct}%)
+              </span>
+            </p>
+          </div>
+
+          <div
+            className={`p-3 rounded-xl border ${
+              isLight ? 'bg-slate-50 border-slate-200' : 'bg-slate-950/70 border-slate-800'
+            }`}
+          >
+            <span className="text-[10px] uppercase text-slate-400 flex items-center gap-1">
+              <Heart className="w-3 h-3 text-rose-500" /> Zona Cardíaca
+            </span>
+            <p className="text-sm font-black mt-0.5">
+              {coachFeedback.metrics.hrZoneCode} · {coachFeedback.metrics.avgHrBpm} bpm
+            </p>
+          </div>
+
+          <div
+            className={`p-3 rounded-xl border ${
+              isLight ? 'bg-slate-50 border-slate-200' : 'bg-slate-950/70 border-slate-800'
+            }`}
+          >
+            <span className="text-[10px] uppercase text-slate-400 flex items-center gap-1">
+              <Flame className="w-3 h-3 text-amber-500" /> Tempo em Z4–Z5
+            </span>
+            <p className="text-sm font-black mt-0.5">
+              ~{coachFeedback.metrics.highHrZoneSharePct}%{' '}
+              <span className="text-[10px] font-semibold opacity-75">
+                ({coachFeedback.metrics.pctMaxHr}% FC Máx)
+              </span>
+            </p>
+          </div>
+
+          <div
+            className={`p-3 rounded-xl border ${
+              isLight ? 'bg-slate-50 border-slate-200' : 'bg-slate-950/70 border-slate-800'
+            }`}
+          >
+            <span className="text-[10px] uppercase text-slate-400 flex items-center gap-1">
+              <Compass className="w-3 h-3 text-cyan-400" /> Perfil dos Splits
+            </span>
+            <p className="text-sm font-black mt-0.5 uppercase">
+              {coachFeedback.metrics.splitTrend === 'negative'
+                ? 'Negative Split'
+                : coachFeedback.metrics.splitTrend === 'irregular'
+                  ? 'Irregular'
+                  : coachFeedback.metrics.splitTrend === 'positive'
+                    ? 'Fadiga Final'
+                    : 'Constante'}
+            </p>
+          </div>
+        </div>
+
+        {/* Detailed Diagnostics Breakdown */}
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+          {coachFeedback.diagnostics.map((item) => {
+            const toneClass =
+              item.severity === 'critical'
+                ? isLight
+                  ? 'bg-rose-50 border-rose-200 text-rose-900'
+                  : 'bg-rose-950/35 border-rose-500/40 text-rose-100'
+                : item.severity === 'warning'
+                  ? isLight
+                    ? 'bg-amber-50 border-amber-200 text-amber-900'
+                    : 'bg-amber-950/35 border-amber-500/40 text-amber-100'
+                  : item.severity === 'positive'
+                    ? isLight
+                      ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
+                      : 'bg-emerald-950/35 border-emerald-500/40 text-emerald-100'
+                    : isLight
+                      ? 'bg-sky-50 border-sky-200 text-sky-900'
+                      : 'bg-sky-950/35 border-sky-500/40 text-sky-100';
+
+            return (
+              <div key={item.id} className={`p-3.5 rounded-2xl border space-y-1.5 ${toneClass}`}>
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-black flex items-center gap-1.5">
+                    {item.severity === 'critical' || item.severity === 'warning' ? (
+                      <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                    ) : (
+                      <CheckCircle className="w-3.5 h-3.5 shrink-0" />
+                    )}
+                    {item.title}
+                  </span>
+                </div>
+                <span className="inline-block text-[10px] font-mono font-bold px-2 py-0.5 rounded bg-black/10 dark:bg-white/10">
+                  {item.metricBadge}
+                </span>
+                <p className="text-xs leading-relaxed opacity-90">{item.detail}</p>
+              </div>
+            );
+          })}
+        </div>
+
+        {/* Actionable Next Session Prescription */}
+        <div
+          className={`p-3.5 rounded-2xl border flex items-start gap-2.5 text-xs ${
+            isLight
+              ? 'bg-orange-50 border-orange-200 text-orange-950'
+              : 'bg-cyan-950/40 border-cyan-500/30 text-cyan-100'
+          }`}
+        >
+          <Sparkles className={`w-4 h-4 shrink-0 mt-0.5 ${isLight ? 'text-orange-500' : 'text-cyan-400'}`} />
+          <div>
+            <span className="font-mono font-black uppercase text-[10px] block mb-0.5">
+              Ação Recomendada pelo Coach
+            </span>
+            <p className="font-medium leading-relaxed">{coachFeedback.nextSessionAction}</p>
           </div>
         </div>
       </div>
@@ -902,10 +1140,9 @@ export const DebriefingView: React.FC<DebriefingViewProps> = ({
                 : 'bg-slate-950/80 border-slate-800 text-slate-300'
             }`}
           >
-            <p className={`font-bold font-mono ${isLight ? 'text-orange-700' : 'text-cyan-300'}`}>RECOMENDAÇÃO DE TREINO:</p>
+            <p className={`font-bold font-mono ${isLight ? 'text-orange-700' : 'text-cyan-300'}`}>RECOMENDAÇÃO DO COACH:</p>
             <p className="leading-relaxed">
-              Excelente consistência de ritmo! Sua velocidade máxima atingiu{' '}
-              <strong className="text-amber-500">{stats.maxSpeedKmh.toFixed(1)} km/h</strong>. Continue registrando seus treinos diários para evoluir de nível.
+              {coachFeedback.nextSessionAction}
             </p>
           </div>
         </div>

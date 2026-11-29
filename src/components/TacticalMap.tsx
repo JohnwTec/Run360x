@@ -189,12 +189,31 @@ export const TacticalMap: React.FC<TacticalMapProps> = ({
     if (!ctx) return;
 
     let animId: number;
+    let lastDrawMs = 0;
+    const MIN_FRAME_INTERVAL_MS = 33; // ~30fps smooth tactical radar without draining mobile battery
 
-    const render = () => {
-      const width = (canvas.width = canvas.parentElement?.clientWidth || 800);
-      const height = (canvas.height = canvas.parentElement?.clientHeight || 600);
+    const render = (nowMs: number = performance.now()) => {
+      if (typeof document !== 'undefined' && document.hidden) {
+        animId = requestAnimationFrame(render);
+        return;
+      }
 
-      // Clear transparently so real local tiles / Google Maps 3D streets show crisp underneath
+      if (nowMs - lastDrawMs < MIN_FRAME_INTERVAL_MS) {
+        animId = requestAnimationFrame(render);
+        return;
+      }
+      lastDrawMs = nowMs;
+
+      const targetWidth = canvas.parentElement?.clientWidth || 800;
+      const targetHeight = canvas.parentElement?.clientHeight || 600;
+      if (canvas.width !== targetWidth || canvas.height !== targetHeight) {
+        canvas.width = targetWidth;
+        canvas.height = targetHeight;
+      }
+      const width = canvas.width;
+      const height = canvas.height;
+
+      // Clear transparently so real local tiles / 3D streets show crisp underneath
       ctx.clearRect(0, 0, width, height);
 
       const centerX = width / 2;
@@ -793,7 +812,7 @@ export const TacticalMap: React.FC<TacticalMapProps> = ({
       animId = requestAnimationFrame(render);
     };
 
-    render();
+    animId = requestAnimationFrame(render);
 
     return () => cancelAnimationFrame(animId);
   }, [

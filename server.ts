@@ -7,13 +7,22 @@ dotenv.config();
 const app = express();
 const PORT = 3000;
 
-app.use(express.json({ limit: '5mb' }));
+app.disable('x-powered-by');
+app.use(express.json({ limit: '1mb' }));
 
-// Health Check API (Zero paid external APIs)
+// Security headers (iframe-compatible: intentionally omit X-Frame-Options)
+app.use((_req, res, next) => {
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+  res.setHeader('Permissions-Policy', 'camera=(self), geolocation=(self), microphone=(self)');
+  next();
+});
+
+// Health Check API
 app.get('/api/health', (_req, res) => {
   res.json({
     status: 'ok',
-    mode: 'zero-cost-local',
+    mode: 'production-spa-firebase',
     timestamp: new Date().toISOString(),
   });
 });

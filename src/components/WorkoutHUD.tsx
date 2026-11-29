@@ -36,7 +36,7 @@ import { TrainingLevel, XPOrb, CombatZone, LatLng, WeatherData, RunVenueType } f
 import { getRunVenueConfig } from '../data/runVenues';
 import { calculateDistanceMeters, formatPace, formatTime } from '../utils/geo';
 import { fetchLiveWeather } from '../utils/weather';
-import { AudioCoachSnapshot, tacticalAudio } from '../utils/audio';
+import { AudioCoachSnapshot, formatPaceForSpeech, tacticalAudio } from '../utils/audio';
 import { WeatherModal } from './WeatherModal';
 import { AudioCoachSettingsModal } from './AudioCoachSettingsModal';
 import { LivePaceBarChart, LivePaceSample } from './LivePaceBarChart';
@@ -44,6 +44,7 @@ import { HeartRateZonesPanel } from './HeartRateZonesPanel';
 import { computeHeartRateTelemetry, HeartRateZoneId } from '../utils/heartRateZones';
 import { SpeedLinesOverlay } from './SpeedLinesOverlay';
 import { HeartRateCombatOverlay } from './HeartRateCombatOverlay';
+import { HrZoneAlertOverlay } from './HrZoneAlertOverlay';
 import { CoachTipCard, CoachTipTriggerEvent } from './CoachTipCard';
 
 const HYPER_SPEED_THRESHOLD_KMH = 16;
@@ -167,8 +168,19 @@ export const WorkoutHUD: React.FC<WorkoutHUDProps> = ({
   const dismissedEventIdsRef = useRef<Set<string>>(new Set());
   const prevHrZoneRef = useRef<HeartRateZoneId>(1);
   const lastCriticalSoundAtRef = useRef<number>(0);
+  const [quickCoachPulse, setQuickCoachPulse] = useState<boolean>(false);
+  const [dismissedHrAlertZone, setDismissedHrAlertZone] = useState<HeartRateZoneId | null>(null);
+  const quickCoachTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const isLight = theme === 'light';
+
+  useEffect(() => {
+    return () => {
+      if (quickCoachTimerRef.current) {
+        clearTimeout(quickCoachTimerRef.current);
+      }
+    };
+  }, []);
 
   useEffect(() => {
     return tacticalAudio.subscribe(setAudioSnap);
@@ -307,6 +319,18 @@ export const WorkoutHUD: React.FC<WorkoutHUDProps> = ({
     prevHrZoneRef.current = currentHrZoneId;
   }, [isActive, isPaused, elapsedSeconds, currentHrZoneId]);
 
+  // Re-arm visual HR Zone Alert whenever athlete drops below Zone 4 or escalates from Zone 4 to Zone 5
+  useEffect(() => {
+    if (!isHrCombatZone) {
+      setDismissedHrAlertZone(null);
+    } else if (dismissedHrAlertZone === 4 && currentHrZoneId === 5) {
+      setDismissedHrAlertZone(null);
+    }
+  }, [isHrCombatZone, currentHrZoneId, dismissedHrAlertZone]);
+
+  const showHrZoneAlertOverlay =
+    isHrCombatZone && !isLocked && dismissedHrAlertZone !== currentHrZoneId;
+
   // Ring gauge progress calculation
   const targetMeters = (level.targetDistanceKm || 3) * 1000;
   const distanceProgressPercent = Math.min(100, (totalDistanceMeters / targetMeters) * 100);
@@ -387,6 +411,48 @@ export const WorkoutHUD: React.FC<WorkoutHUDProps> = ({
   const paceDiff = currentPaceMinKm - targetPace;
   const isPaceGood = paceDiff <= 0.3;
 
+  // Quick Floating Button: Force immediate Coach audio tip comparing current pace vs target pace
+  const handleQuickPaceCoachTip = () => {
+    if (isLocked) return;
+    triggerHaptic(50);
+
+    if (!audioSnap.settings.enabled) {
+      tacticalAudio.updateSettings({ enabled: true });
+    }
+
+    const hasValidPace = isFinite(currentPaceMinKm) && currentPaceMinKm > 0 && currentPaceMinKm <= 25;
+    const targetSpoken = formatPaceForSpeech(targetPace);
+    let phrase = '';
+
+    if (!hasValidPace) {
+      phrase = `Coach na escuta. Ainda calibrando seu pace atual. A meta desta fase é ${targetSpoken}. Mantenha uma passada firme!`;
+    } else {
+      const currentSpoken = formatPaceForSpeech(currentPaceMinKm);
+      const deltaSec = Math.round((currentPaceMinKm - targetPace) * 60);
+
+      if (Math.abs(deltaSec) <= 8) {
+        phrase = `Ritmo cravado na meta! Seu pace atual é ${currentSpoken}, exatamente no alvo de ${targetSpoken}. Mantenha a cadência e a respiração controlada.`;
+      } else if (deltaSec > 8) {
+        phrase = `Coach na escuta: seu pace atual é ${currentSpoken}, ${deltaSec} segundos acima da meta de ${targetSpoken}. Aumente levemente a cadência para buscar o alvo!`;
+      } else {
+        phrase = `Ritmo forte! Você está em ${currentSpoken}, ${Math.abs(deltaSec)} segundos mais rápido que a meta de ${targetSpoken}. Controle a respiração para sustentar a energia.`;
+      }
+    }
+
+    tacticalAudio.speakTacticalCoach(phrase, {
+      category: 'pace',
+      priority: 'high',
+      interrupt: true,
+      ignoreCategoryFilter: true,
+    });
+
+    setQuickCoachPulse(true);
+    if (quickCoachTimerRef.current) clearTimeout(quickCoachTimerRef.current);
+    quickCoachTimerRef.current = setTimeout(() => {
+      setQuickCoachPulse(false);
+    }, 1800);
+  };
+
   // Record live pace variation samples during the active session for the Recharts BarChart
   useEffect(() => {
     if (!isActive || elapsedSeconds === 0) {
@@ -440,7 +506,18 @@ export const WorkoutHUD: React.FC<WorkoutHUDProps> = ({
   });
 
   return (
-    <div className="flex flex-col gap-3 font-sans select-none relative">
+    <div
+      style={hrPulseDurationStyle}
+      className={`flex flex-col gap-3 font-sans select-none relative transition-all duration-300 ${
+        isHrCombatZone && !isLocked
+          ? `p-2 -m-2 rounded-3xl border-2 ${
+              isHrZone5Critical
+                ? 'border-rose-500/85 hud-combat-neon-card-z5'
+                : 'border-amber-500/80 hud-combat-neon-card'
+            }`
+          : ''
+      }`}
+    >
       {/* Automatic Peripheral Viewport Speed Lines & Motion Blur Vignette (> 16 km/h) */}
       <SpeedLinesOverlay
         active={isHyperSpeed}
@@ -457,6 +534,14 @@ export const WorkoutHUD: React.FC<WorkoutHUDProps> = ({
         pctMaxHr={hrTelemetry.pctMaxHr}
         theme={theme}
         variant="viewport"
+      />
+      {/* Visual HR Zone Alert Overlay: Pulsing Interface Border + Zone 4/5 Warning Notification */}
+      <HrZoneAlertOverlay
+        active={isHrCombatZone && !isLocked}
+        showNotification={showHrZoneAlertOverlay}
+        telemetry={hrTelemetry}
+        theme={theme}
+        onDismiss={() => setDismissedHrAlertZone(currentHrZoneId)}
       />
       {/* Date & Time Header (Inspired by Life Run reference image) */}
       <div
@@ -1553,6 +1638,72 @@ export const WorkoutHUD: React.FC<WorkoutHUDProps> = ({
           totalDistanceMeters={totalDistanceMeters}
           elapsedSeconds={elapsedSeconds}
         />
+      )}
+
+      {/* Floating Quick Action Button: Immediate Coach Pace Tip */}
+      {isActive && !isLocked && (
+        <button
+          type="button"
+          onClick={handleQuickPaceCoachTip}
+          aria-label="Forçar dica imediata de áudio do Coach sobre o ritmo atual em relação à meta"
+          title="Ouvir dica imediata do Coach sobre seu pace vs. meta"
+          className={`fixed bottom-5 right-5 z-40 group flex items-center gap-2.5 pl-3.5 pr-4 py-3 rounded-2xl border-2 font-mono transition-all duration-200 cursor-pointer active:scale-95 ${
+            quickCoachPulse || audioSnap.isSpeaking
+              ? isLight
+                ? 'bg-orange-500 border-orange-300 text-white shadow-[0_10px_30px_rgba(249,115,22,0.45)] scale-105'
+                : 'bg-cyan-400 border-cyan-200 text-slate-950 shadow-[0_0_28px_rgba(34,211,238,0.65)] scale-105'
+              : isLight
+                ? 'bg-slate-900/95 hover:bg-orange-500 border-orange-400/70 text-white shadow-[0_12px_32px_rgba(15,23,42,0.35)] backdrop-blur-md'
+                : 'bg-slate-950/92 hover:bg-cyan-950/95 border-cyan-400/70 text-cyan-100 shadow-[0_0_24px_rgba(6,182,212,0.42)] backdrop-blur-md'
+          }`}
+        >
+          <span
+            className={`relative flex items-center justify-center w-9 h-9 rounded-xl shrink-0 ${
+              quickCoachPulse || audioSnap.isSpeaking
+                ? isLight
+                  ? 'bg-white/20 text-white'
+                  : 'bg-slate-950/15 text-slate-950'
+                : isLight
+                  ? 'bg-orange-500 text-white'
+                  : 'bg-cyan-500/20 border border-cyan-400/40 text-cyan-300'
+            }`}
+          >
+            {(quickCoachPulse || audioSnap.isSpeaking) && (
+              <span className="absolute inset-0 rounded-xl border-2 border-current animate-ping opacity-60" />
+            )}
+            <Volume2 className="w-5 h-5" />
+          </span>
+
+          <div className="flex flex-col items-start text-left leading-tight">
+            <span className="text-[11px] font-black uppercase tracking-wider flex items-center gap-1.5">
+              <span>Coach Pace</span>
+              <span
+                className={`w-2 h-2 rounded-full ${
+                  !isFinite(currentPaceMinKm) || currentPaceMinKm <= 0
+                    ? 'bg-slate-400'
+                    : paceDiff <= 0.15
+                      ? 'bg-emerald-400'
+                      : paceDiff <= 0.45
+                        ? 'bg-amber-400'
+                        : 'bg-rose-400'
+                }`}
+              />
+            </span>
+            <span
+              className={`text-[10px] font-bold ${
+                quickCoachPulse || audioSnap.isSpeaking
+                  ? isLight
+                    ? 'text-orange-100'
+                    : 'text-slate-900'
+                  : isLight
+                    ? 'text-slate-300 group-hover:text-orange-100'
+                    : 'text-cyan-300/90'
+              }`}
+            >
+              {formatPace(currentPaceMinKm)} / meta {formatPace(targetPace)}
+            </span>
+          </div>
+        </button>
       )}
     </div>
   );

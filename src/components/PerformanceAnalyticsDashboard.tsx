@@ -31,6 +31,7 @@ import {
 import { UserProfile } from '../types';
 import { formatPace } from '../utils/geo';
 import { ResolvedDevice } from '../utils/deviceMode';
+import { HeartRateOverTimeChart } from './HeartRateOverTimeChart';
 
 type TimeRange = '7d' | '30d' | 'semestre' | 'ano';
 
@@ -542,6 +543,9 @@ export const PerformanceAnalyticsDashboard: React.FC<PerformanceAnalyticsDashboa
           </div>
         </div>
       </div>
+
+      {/* Heart Rate Over Time Chart for Recent Workout Sessions */}
+      <HeartRateOverTimeChart userProfile={userProfile} theme={theme} />
 
       {/* High-Density Tabular Sessions Table */}
       <div

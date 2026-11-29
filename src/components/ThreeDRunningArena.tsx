@@ -723,7 +723,7 @@ export const ThreeDRunningArena: React.FC<ThreeDRunningArenaProps> = ({
     renderer.domElement.style.width = '100%';
     renderer.domElement.style.height = '100%';
     renderer.domElement.style.display = 'block';
-    container.innerHTML = '';
+    container.replaceChildren();
     container.appendChild(renderer.domElement);
 
     const handleContextLost = (e: Event) => {
@@ -1484,6 +1484,10 @@ export const ThreeDRunningArena: React.FC<ThreeDRunningArenaProps> = ({
 
     const tick = () => {
       if (disposed) return;
+      if (typeof document !== 'undefined' && document.hidden) {
+        // Pause WebGL rendering while tab is hidden to conserve battery & GPU; resumed by visibilitychange
+        return;
+      }
       const now = performance.now();
       const dt = Math.min((now - lastTimeMs) / 1000, 0.08);
       lastTimeMs = now;
@@ -1841,6 +1845,17 @@ export const ThreeDRunningArena: React.FC<ThreeDRunningArenaProps> = ({
       afterDraw(tick);
     };
 
+    const handleVisibilityChange = () => {
+      if (disposed) return;
+      if (!document.hidden) {
+        lastTimeMs = performance.now();
+        window.cancelAnimationFrame(rafId);
+        window.clearTimeout(timerId);
+        tick();
+      }
+    };
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+
     tick();
 
     const resizeObserver = new ResizeObserver((entries) => {
@@ -1857,6 +1872,7 @@ export const ThreeDRunningArena: React.FC<ThreeDRunningArenaProps> = ({
 
     return () => {
       disposed = true;
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
       window.cancelAnimationFrame(rafId);
       window.clearTimeout(timerId);
       resizeObserver.disconnect();

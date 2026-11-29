@@ -1,5 +1,7 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react';
-import { MapPin, Zap, Shield, Play, User, Flame, Compass, Award, Sun, Moon, Bot, Sparkles, Activity, Trophy, Radio, Dumbbell, Watch, Bluetooth, Smartphone, Volume2, VolumeX, BellRing, CloudRain, Share2, Crown, Users, BarChart3, Camera, LayoutGrid, X, Swords, Box, Map as MapIcon, Columns2 } from 'lucide-react';
+import { MapPin, Zap, Shield, Play, User, Flame, Compass, Award, Sun, Moon, Bot, Sparkles, Activity, Trophy, Radio, Dumbbell, Watch, Bluetooth, Smartphone, Volume2, VolumeX, BellRing, CloudRain, Share2, Crown, Users, BarChart3, Camera, LayoutGrid, X, Swords, Box, Map as MapIcon, Columns2, Mail, Contact, Cloud, FileSpreadsheet } from 'lucide-react';
+import { onAuthStateChanged, User as FirebaseUser } from 'firebase/auth';
+import { auth } from './firebase';
 import { TrainingLevel, PathPoint, XPOrb, CombatZone, WorkoutStats, UserProfile, LatLng, WorkoutOption, WeatherData, AthleteGender, RunVenueType, LevelUpEvent } from './types';
 import { TRAINING_LEVELS } from './data/trainingPrograms';
 import { getRunVenueConfig } from './data/runVenues';
@@ -31,6 +33,11 @@ import { DeviceModeBar } from './components/DeviceModeBar';
 import { SmartwatchShell } from './components/SmartwatchShell';
 import { PerformanceAnalyticsDashboard } from './components/PerformanceAnalyticsDashboard';
 import { DuelModeView } from './components/DuelModeView';
+import { GmailHubView } from './components/GmailHubView';
+import { ContactsHubView } from './components/ContactsHubView';
+import { SheetsHubView } from './components/SheetsHubView';
+import { CloudSyncPanel } from './components/CloudSyncPanel';
+import { saveWorkoutToCloud, subscribeUserCloudProfile, syncUserProfileToCloud } from './utils/cloudSync';
 import { useDeviceMode } from './utils/deviceMode';
 import { useCommunityTeams } from './utils/teamsStore';
 import { fetchLiveWeather } from './utils/weather';
@@ -42,14 +49,51 @@ import {
   calculateDistanceMeters,
 } from './utils/geo';
 import { AudioCoachSnapshot, tacticalAudio } from './utils/audio';
+import { computeHeartRateTelemetry } from './utils/heartRateZones';
 
 // Auto-Pause Geolocation Velocity Thresholds
 const AUTO_PAUSE_THRESHOLD_SECONDS = 30;
 const STATIONARY_VELOCITY_MS = 0.5; // < 0.5 m/s (~1.8 km/h) treated as stationary
 const AUTO_RESUME_VELOCITY_MS = 1.1; // >= 1.1 m/s (~4.0 km/h) auto-resumes workout
 const AUTO_PAUSE_STORAGE_KEY = 'run360x_auto_pause_enabled';
+const LAST_KNOWN_POS_STORAGE_KEY = 'run360x_last_known_pos';
+const DEFAULT_FALLBACK_POS: LatLng = { lat: -23.561684, lng: -46.655981 };
+const MAX_PATH_POINTS = 2000;
 const NIGHT_START_HOUR = 18; // 18:00 — início do período noturno
 const NIGHT_END_HOUR = 6;    // 06:00 — fim do período noturno
+
+function loadLastKnownPosition(): LatLng {
+  if (typeof window === 'undefined') return DEFAULT_FALLBACK_POS;
+  try {
+    const raw = window.localStorage.getItem(LAST_KNOWN_POS_STORAGE_KEY);
+    if (!raw) return DEFAULT_FALLBACK_POS;
+    const parsed = JSON.parse(raw) as Partial<LatLng>;
+    if (
+      typeof parsed.lat === 'number' &&
+      typeof parsed.lng === 'number' &&
+      Number.isFinite(parsed.lat) &&
+      Number.isFinite(parsed.lng) &&
+      parsed.lat >= -90 &&
+      parsed.lat <= 90 &&
+      parsed.lng >= -180 &&
+      parsed.lng <= 180
+    ) {
+      return { lat: parsed.lat, lng: parsed.lng };
+    }
+  } catch {
+    // Ignore malformed cached coordinates
+  }
+  return DEFAULT_FALLBACK_POS;
+}
+
+function saveLastKnownPosition(pos: LatLng): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(LAST_KNOWN_POS_STORAGE_KEY, JSON.stringify({ lat: pos.lat, lng: pos.lng }));
+  } catch {
+    // Ignore quota/storage errors
+  }
+}
 
 type DayPeriod = 'day' | 'night';
 
@@ -70,7 +114,18 @@ function detectThemeForTimeOfDay(date: Date = new Date()): 'dark' | 'light' {
 }
 
 export default function App() {
-  const [activeTab, setActiveTab] = useState<'levels' | 'workout' | 'duel' | 'coach' | 'profile' | 'shoes' | 'records' | 'skills' | 'cross' | 'rankings' | 'community' | 'analytics'>('levels');
+  const [activeTab, setActiveTab] = useState<'levels' | 'workout' | 'duel' | 'coach' | 'profile' | 'shoes' | 'records' | 'skills' | 'cross' | 'rankings' | 'community' | 'analytics' | 'gmail' | 'contacts' | 'sheets'>('levels');
+  const [gmailInitialRecipient, setGmailInitialRecipient] = useState<{ email: string; name?: string } | null>(null);
+  const [firebaseUser, setFirebaseUser] = useState<FirebaseUser | null>(null);
+  const [authReady, setAuthReady] = useState<boolean>(false);
+
+  useEffect(() => {
+    const unsub = onAuthStateChanged(auth, (user) => {
+      setFirebaseUser(user);
+      setAuthReady(true);
+    });
+    return () => unsub();
+  }, []);
   const {
     preference: devicePreference,
     setPreference: setDevicePreference,
@@ -202,6 +257,47 @@ export default function App() {
     }
   }, []);
 
+  // Automatic Firestore profile hydration when authenticated (syncs profile across devices)
+  useEffect(() => {
+    if (!authReady || !firebaseUser) return;
+    const unsub = subscribeUserCloudProfile(
+      firebaseUser.uid,
+      (cloudDoc) => {
+        if (!cloudDoc) return;
+        setUserProfile((prev) => {
+          const merged: UserProfile = {
+            ...prev,
+            name: cloudDoc.name || prev.name,
+            email: cloudDoc.email || firebaseUser.email || prev.email,
+            age: cloudDoc.age ?? prev.age,
+            heightCm: cloudDoc.heightCm ?? prev.heightCm,
+            weightKg: cloudDoc.weightKg ?? prev.weightKg,
+            gender: cloudDoc.gender ?? prev.gender,
+            level: Math.max(prev.level, cloudDoc.level ?? 1),
+            xp: Math.max(prev.xp, cloudDoc.xp ?? 0),
+            totalDistanceKm: Math.max(prev.totalDistanceKm, cloudDoc.totalDistanceKm ?? 0),
+            registered: true,
+            weeklyGoals: {
+              targetKm: cloudDoc.weeklyTargetKm ?? prev.weeklyGoals?.targetKm ?? 25,
+              targetSessions: cloudDoc.weeklyTargetSessions ?? prev.weeklyGoals?.targetSessions ?? 4,
+            },
+          };
+          try {
+            localStorage.setItem('runlevel_profile', JSON.stringify(merged));
+          } catch {
+            // Ignore local cache write failures
+          }
+          return merged;
+        });
+        setShowOnboardingModal(false);
+      },
+      () => {
+        // Offline or network error: keep local cached profile seamlessly
+      }
+    );
+    return () => unsub();
+  }, [authReady, firebaseUser]);
+
   const handleSaveProfileData = (data: { name: string; email?: string; age: number; heightCm: number; weightKg: number; gender: AthleteGender }) => {
     const updated: UserProfile = {
       ...userProfile,
@@ -216,12 +312,18 @@ export default function App() {
     setUserProfile(updated);
     localStorage.setItem('runlevel_profile', JSON.stringify(updated));
     setShowOnboardingModal(false);
+    if (firebaseUser) {
+      syncUserProfileToCloud(firebaseUser, updated).catch(() => {});
+    }
   };
 
   const handleUpdateGender = (gender: AthleteGender) => {
     const updated: UserProfile = { ...userProfile, gender };
     setUserProfile(updated);
     localStorage.setItem('runlevel_profile', JSON.stringify(updated));
+    if (firebaseUser) {
+      syncUserProfileToCloud(firebaseUser, updated).catch(() => {});
+    }
   };
 
   const handleUpdateAge = (age: number) => {
@@ -229,6 +331,9 @@ export default function App() {
     const updated: UserProfile = { ...userProfile, age: clampedAge };
     setUserProfile(updated);
     localStorage.setItem('runlevel_profile', JSON.stringify(updated));
+    if (firebaseUser) {
+      syncUserProfileToCloud(firebaseUser, updated).catch(() => {});
+    }
   };
 
   // Selected Level, Running Venue & Active Workout State
@@ -241,13 +346,13 @@ export default function App() {
   const [isWorkoutActive, setIsWorkoutActive] = useState(false);
   const [isPaused, setIsPaused] = useState(false);
 
-  // Position & Path Tracking
-  const [userPosition, setUserPosition] = useState<LatLng>({ lat: -23.561684, lng: -46.655981 }); // Default São Paulo Paulista
+  // Position & Path Tracking (prefers cached real GPS fix; falls back only before first GPS lock)
+  const [userPosition, setUserPosition] = useState<LatLng>(() => loadLastKnownPosition());
   const [userHeading, setUserHeading] = useState<number>(45);
   const [path, setPath] = useState<PathPoint[]>([]);
 
-  // Simulation controls
-  const [isSimulating, setIsSimulating] = useState<boolean>(true);
+  // Simulation controls (Production default: Real GPS; simulation is strictly opt-in)
+  const [isSimulating, setIsSimulating] = useState<boolean>(false);
   const [simSpeedMultiplier, setSimSpeedMultiplier] = useState<number>(1);
   const [isSimStationary, setIsSimStationary] = useState<boolean>(false);
 
@@ -274,7 +379,7 @@ export default function App() {
   // Map Gamification Elements
   const [orbs, setOrbs] = useState<XPOrb[]>([]);
   const [combatZones, setCombatZones] = useState<CombatZone[]>([]);
-  const [ghostPosition, setGhostPosition] = useState<LatLng>({ lat: -23.561684, lng: -46.655981 });
+  const [ghostPosition, setGhostPosition] = useState<LatLng>(() => loadLastKnownPosition());
   const [ghostDistanceMeters, setGhostDistanceMeters] = useState<number>(0);
   const [ghostOvertaken, setGhostOvertaken] = useState<boolean>(false);
   const [fogClearedGrid, setFogClearedGrid] = useState<Set<string>>(new Set());
@@ -344,7 +449,7 @@ export default function App() {
     refreshWeather();
   }, [userPosition.lat, userPosition.lng]);
 
-  // Attempt HTML5 Geolocation on mount if available
+  // Attempt HTML5 Geolocation on mount if available and cache real GPS fix
   useEffect(() => {
     if ('geolocation' in navigator) {
       navigator.geolocation.getCurrentPosition(
@@ -352,10 +457,12 @@ export default function App() {
           const loc = { lat: pos.coords.latitude, lng: pos.coords.longitude };
           setUserPosition(loc);
           setGhostPosition(loc);
+          saveLastKnownPosition(loc);
         },
         () => {
-          // Keep default if permission denied
-        }
+          // Keep cached/fallback coordinates if permission denied
+        },
+        { enableHighAccuracy: true, timeout: 8000, maximumAge: 60000 }
       );
     }
   }, []);
@@ -617,7 +724,7 @@ export default function App() {
           setIsRecordSparks(false);
         }
 
-        // New Path point
+        // New Path point (bounded to prevent unbounded memory/canvas growth on long runs)
         const newPoint: PathPoint = {
           ...newPos,
           timestamp: Date.now(),
@@ -625,7 +732,11 @@ export default function App() {
           paceMinKm: currentPace,
           phase: currentInterval.type === 'sprint' ? 'sprint' : 'jog',
         };
-        setPath((prev) => [...prev, newPoint]);
+        setPath((prev) =>
+          prev.length >= MAX_PATH_POINTS
+            ? [...prev.slice(prev.length - MAX_PATH_POINTS + 1), newPoint]
+            : [...prev, newPoint]
+        );
 
         // --- WEB SPEECH API: DISTANCE MILESTONE PROMPTS ---
         const audioSettings = tacticalAudio.getSettings();
@@ -893,10 +1004,32 @@ export default function App() {
         const paceMinKm = 60 / speedKmh;
 
         setUserPosition(newPos);
+        saveLastKnownPosition(newPos);
         setTotalDistanceMeters(nextTotalDistance);
         setCurrentSpeedKmh(speedKmh);
         setCurrentPaceMinKm(paceMinKm);
         if (speedKmh > maxSpeedKmhRef.current) setMaxSpeedKmh(speedKmh);
+
+        // Record real GPS path point (bounded for long runs) and clear Fog of War tile
+        const gpsPoint: PathPoint = {
+          ...newPos,
+          timestamp: nowTs,
+          speedKmh,
+          paceMinKm,
+          phase: speedKmh >= 13.5 ? 'sprint' : 'jog',
+        };
+        setPath((prev) =>
+          prev.length >= MAX_PATH_POINTS
+            ? [...prev.slice(prev.length - MAX_PATH_POINTS + 1), gpsPoint]
+            : [...prev, gpsPoint]
+        );
+        const gpsTileKey = `${Math.floor(newPos.lat * 1000)}_${Math.floor(newPos.lng * 1000)}`;
+        setFogClearedGrid((prevSet) => {
+          if (prevSet.has(gpsTileKey)) return prevSet;
+          const nextSet = new Set(prevSet);
+          nextSet.add(gpsTileKey);
+          return nextSet;
+        });
 
         // Milestone announcements for Real GPS
         const audioSettings = tacticalAudio.getSettings();
@@ -1060,6 +1193,22 @@ export default function App() {
 
     const venueCfg = getRunVenueConfig(selectedVenue);
     const finishedAtMs = Date.now();
+    const avgSpeedKmh = durSeconds > 0 ? (distMeters / 1000) / (durSeconds / 3600) : Math.max(6, currentSpeedKmh);
+    const derivedAvgPace =
+      Number.isFinite(currentPaceMinKm) && currentPaceMinKm > 2 && currentPaceMinKm < 20
+        ? currentPaceMinKm
+        : avgSpeedKmh > 0
+          ? 60 / avgSpeedKmh
+          : 5.5;
+    const hrSummary = computeHeartRateTelemetry({
+      athleteAge: userProfile.age,
+      currentPaceMinKm: derivedAvgPace,
+      currentSpeedKmh: Math.max(avgSpeedKmh, currentSpeedKmh || 0),
+      isPaused: false,
+      elapsedSeconds: durSeconds,
+      inclinePercent: selectedVenue === 'treadmill' ? treadmillIncline : undefined,
+      venue: selectedVenue,
+    });
     const stats: WorkoutStats = {
       id: `workout-${finishedAtMs}`,
       createdAtMs: finishedAtMs,
@@ -1075,9 +1224,9 @@ export default function App() {
       elevationGainMeters: Math.round(elevationGainMeters),
       totalDistanceMeters: distMeters,
       durationSeconds: durSeconds,
-      avgPaceMinKm: currentPaceMinKm,
+      avgPaceMinKm: derivedAvgPace,
       maxSpeedKmh: Math.max(maxSpeedKmh, 14.2),
-      avgHeartRateBpm: 154,
+      avgHeartRateBpm: hrSummary.currentBpm,
       caloriesKcal: estimatedKcal,
       stepsCount: Math.round(distMeters * 1.35),
       xpGained: finalXp,
@@ -1089,8 +1238,8 @@ export default function App() {
       speedScore: Math.min(100, Math.round(60 + maxSpeedKmh * 2)),
       agilityScore: Math.min(100, Math.round(70 + collectedCount * 6)),
       splits: [
-        { kmNumber: 1, timeSeconds: 340, paceMinKm: 5.67 },
-        { kmNumber: 2, timeSeconds: 320, paceMinKm: 5.33 },
+        { kmNumber: 1, timeSeconds: Math.round(derivedAvgPace * 60), paceMinKm: Number(derivedAvgPace.toFixed(2)) },
+        { kmNumber: 2, timeSeconds: Math.round(Math.max(3.2, derivedAvgPace - 0.15) * 60), paceMinKm: Number(Math.max(3.2, derivedAvgPace - 0.15).toFixed(2)) },
       ],
       path,
     };
@@ -1146,6 +1295,9 @@ export default function App() {
         localStorage.setItem('runlevel_profile', JSON.stringify(updatedProfile));
       } catch {
         // ignore storage quota errors
+      }
+      if (firebaseUser) {
+        saveWorkoutToCloud(firebaseUser, updatedProfile, stats, stats.workoutTitle).catch(() => {});
       }
       return updatedProfile;
     });
@@ -1313,6 +1465,9 @@ export default function App() {
                       { id: 'rankings' as const, label: 'Rankings', icon: <Crown className="w-3.5 h-3.5" /> },
                       { id: 'records' as const, label: 'Recordes', icon: <Trophy className="w-3.5 h-3.5" /> },
                       { id: 'coach' as const, label: 'Coach AI', icon: <Bot className="w-3.5 h-3.5" /> },
+                      { id: 'gmail' as const, label: 'Gmail', icon: <Mail className="w-3.5 h-3.5" /> },
+                      { id: 'contacts' as const, label: 'Contatos', icon: <Contact className="w-3.5 h-3.5" /> },
+                      { id: 'sheets' as const, label: 'Sheets', icon: <FileSpreadsheet className="w-3.5 h-3.5" /> },
                       { id: 'profile' as const, label: 'Atleta', icon: <User className="w-3.5 h-3.5" /> },
                     ].map((item) => (
                       <button
@@ -1334,6 +1489,90 @@ export default function App() {
 
                 {/* Right Controls */}
                 <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setCompletedStats(null);
+                      setActiveTab('gmail');
+                    }}
+                    className={`px-2.5 py-1.5 rounded-xl text-xs font-mono font-bold border cursor-pointer flex items-center gap-1.5 whitespace-nowrap transition ${
+                      activeTab === 'gmail'
+                        ? isLight
+                          ? 'bg-orange-500 text-white border-orange-500'
+                          : 'bg-cyan-400 text-slate-950 border-cyan-400'
+                        : isLight
+                          ? 'bg-red-50 text-red-700 border-red-200 hover:bg-red-100'
+                          : 'bg-red-500/15 text-red-300 border-red-500/35 hover:bg-red-500/25'
+                    }`}
+                    title="Central Gmail RUN360X"
+                  >
+                    <Mail className="w-3.5 h-3.5" />
+                    <span className="hidden lg:inline">GMAIL</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setCompletedStats(null);
+                      setActiveTab('contacts');
+                    }}
+                    className={`px-2.5 py-1.5 rounded-xl text-xs font-mono font-bold border cursor-pointer flex items-center gap-1.5 whitespace-nowrap transition ${
+                      activeTab === 'contacts'
+                        ? isLight
+                          ? 'bg-orange-500 text-white border-orange-500'
+                          : 'bg-cyan-400 text-slate-950 border-cyan-400'
+                        : isLight
+                          ? 'bg-sky-50 text-sky-700 border-sky-200 hover:bg-sky-100'
+                          : 'bg-sky-500/15 text-sky-300 border-sky-500/35 hover:bg-sky-500/25'
+                    }`}
+                    title="Google Contatos RUN360X"
+                  >
+                    <Contact className="w-3.5 h-3.5" />
+                    <span className="hidden lg:inline">CONTATOS</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setCompletedStats(null);
+                      setActiveTab('sheets');
+                    }}
+                    className={`px-2.5 py-1.5 rounded-xl text-xs font-mono font-bold border cursor-pointer flex items-center gap-1.5 whitespace-nowrap transition ${
+                      activeTab === 'sheets'
+                        ? isLight
+                          ? 'bg-emerald-600 text-white border-emerald-600'
+                          : 'bg-emerald-400 text-slate-950 border-emerald-400'
+                        : isLight
+                          ? 'bg-emerald-50 text-emerald-700 border-emerald-200 hover:bg-emerald-100'
+                          : 'bg-emerald-500/15 text-emerald-300 border-emerald-500/35 hover:bg-emerald-500/25'
+                    }`}
+                    title="Google Sheets RUN360X"
+                  >
+                    <FileSpreadsheet className="w-3.5 h-3.5" />
+                    <span className="hidden lg:inline">SHEETS</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setCompletedStats(null);
+                      setActiveTab('profile');
+                    }}
+                    className={`px-2.5 py-1.5 rounded-xl text-xs font-mono font-bold border cursor-pointer flex items-center gap-1.5 whitespace-nowrap transition ${
+                      firebaseUser
+                        ? isLight
+                          ? 'bg-emerald-50 text-emerald-700 border-emerald-200 hover:bg-emerald-100'
+                          : 'bg-emerald-500/15 text-emerald-300 border-emerald-500/35 hover:bg-emerald-500/25'
+                        : isLight
+                          ? 'bg-slate-100 text-slate-700 border-slate-200 hover:bg-slate-200'
+                          : 'bg-slate-800 text-slate-300 border-slate-700 hover:bg-slate-700'
+                    }`}
+                    title={firebaseUser ? `Firebase conectado (${firebaseUser.email || ''})` : 'Conectar Firebase Cloud Sync'}
+                  >
+                    <Cloud className="w-3.5 h-3.5" />
+                    <span className="hidden xl:inline">{firebaseUser ? 'NUVEM ON' : 'NUVEM'}</span>
+                  </button>
+
                   <button
                     onClick={() => setShowDeviceModal(true)}
                     className="px-2.5 py-1.5 rounded-xl text-xs font-mono font-bold bg-cyan-500/15 text-cyan-400 border border-cyan-500/30 hover:bg-cyan-500/25 cursor-pointer flex items-center gap-1.5 whitespace-nowrap"
@@ -1522,6 +1761,9 @@ export default function App() {
                     { id: 'cross' as const, label: 'Fortalecimento', icon: <Dumbbell className="w-4 h-4" /> },
                     { id: 'shoes' as const, label: 'Tênis & Rodagem', icon: <Shield className="w-4 h-4" /> },
                     { id: 'coach' as const, label: 'Coach AI', icon: <Bot className="w-4 h-4" /> },
+                    { id: 'gmail' as const, label: 'Gmail', icon: <Mail className="w-4 h-4" /> },
+                    { id: 'contacts' as const, label: 'Contatos Google', icon: <Contact className="w-4 h-4" /> },
+                    { id: 'sheets' as const, label: 'Google Sheets', icon: <FileSpreadsheet className="w-4 h-4" /> },
                     { id: 'profile' as const, label: 'Perfil do Atleta', icon: <User className="w-4 h-4" /> },
                   ].map((item) => (
                     <button
@@ -1585,6 +1827,7 @@ export default function App() {
             level={selectedLevel}
             levelUpEvent={levelUpEvent}
             athleteName={userProfile.name}
+            athleteAge={userProfile.age}
             onClose={() => {
               setCompletedStats(null);
               setLevelUpEvent(null);
@@ -1776,6 +2019,9 @@ export default function App() {
                         setUserPosition(pos);
                         setGhostPosition(pos);
                         setIsSimulating(useSim);
+                        if (!useSim) {
+                          saveLastKnownPosition(pos);
+                        }
                       }}
                       onLaunchWorkout={({ venue, useSimulation, inclinePercent }) => {
                         handleStartWorkout(selectedLevel, selectedWorkoutOption, {
@@ -1939,28 +2185,93 @@ export default function App() {
               />
             )}
 
-            {activeTab === 'profile' && (
-              <ProfileStats
-                profile={userProfile}
-                onEditProfile={() => setShowOnboardingModal(true)}
-                onUpdateWeight={(newWeightKg) => {
-                  const updated = { ...userProfile, weightKg: newWeightKg };
-                  setUserProfile(updated);
-                  localStorage.setItem('runlevel_profile', JSON.stringify(updated));
-                }}
-                onUpdateWeeklyGoals={(newGoals) => {
-                  setUserProfile((prev) => {
-                    const updated = { ...prev, weeklyGoals: newGoals };
-                    try {
-                      localStorage.setItem('runlevel_profile', JSON.stringify(updated));
-                    } catch {
-                      // Ignore storage quota errors
-                    }
-                    return updated;
-                  });
-                }}
+            {activeTab === 'gmail' && (
+              <GmailHubView
+                userProfile={userProfile}
                 theme={theme}
+                initialRecipient={gmailInitialRecipient}
+                onClearInitialRecipient={() => setGmailInitialRecipient(null)}
               />
+            )}
+
+            {activeTab === 'contacts' && (
+              <ContactsHubView
+                theme={theme}
+                onSendEmailToContact={(recipient) => {
+                  setGmailInitialRecipient(recipient);
+                  setActiveTab('gmail');
+                }}
+              />
+            )}
+
+            {activeTab === 'sheets' && (
+              <SheetsHubView userProfile={userProfile} theme={theme} />
+            )}
+
+            {activeTab === 'profile' && (
+              <div className="space-y-6">
+                <CloudSyncPanel
+                  firebaseUser={firebaseUser}
+                  authReady={authReady}
+                  userProfile={userProfile}
+                  onApplyCloudProfile={(cloudDoc) => {
+                    setUserProfile((prev) => {
+                      const merged: UserProfile = {
+                        ...prev,
+                        name: cloudDoc.name || prev.name,
+                        email: cloudDoc.email || prev.email,
+                        age: cloudDoc.age || prev.age,
+                        heightCm: cloudDoc.heightCm || prev.heightCm,
+                        weightKg: cloudDoc.weightKg || prev.weightKg,
+                        gender: cloudDoc.gender || prev.gender,
+                        level: cloudDoc.level || prev.level,
+                        xp: cloudDoc.xp ?? prev.xp,
+                        totalDistanceKm: cloudDoc.totalDistanceKm ?? prev.totalDistanceKm,
+                        weeklyGoals: {
+                          targetKm: cloudDoc.weeklyTargetKm ?? prev.weeklyGoals?.targetKm ?? 25,
+                          targetSessions: cloudDoc.weeklyTargetSessions ?? prev.weeklyGoals?.targetSessions ?? 4,
+                        },
+                        registered: true,
+                      };
+                      try {
+                        localStorage.setItem('runlevel_profile', JSON.stringify(merged));
+                      } catch {
+                        // ignore storage quota errors
+                      }
+                      return merged;
+                    });
+                  }}
+                  theme={theme}
+                />
+
+                <ProfileStats
+                  profile={userProfile}
+                  onEditProfile={() => setShowOnboardingModal(true)}
+                  onUpdateWeight={(newWeightKg) => {
+                    const updated = { ...userProfile, weightKg: newWeightKg };
+                    setUserProfile(updated);
+                    localStorage.setItem('runlevel_profile', JSON.stringify(updated));
+                    if (firebaseUser) {
+                      syncUserProfileToCloud(firebaseUser, updated).catch(() => {});
+                    }
+                  }}
+                  onUpdateWeeklyGoals={(newGoals) => {
+                    setUserProfile((prev) => {
+                      const updated = { ...prev, weeklyGoals: newGoals };
+                      try {
+                        localStorage.setItem('runlevel_profile', JSON.stringify(updated));
+                      } catch {
+                        // Ignore storage quota errors
+                      }
+                      if (firebaseUser) {
+                        syncUserProfileToCloud(firebaseUser, updated).catch(() => {});
+                      }
+                      return updated;
+                    });
+                  }}
+                  theme={theme}
+                />
+              </div>
             )}
           </>
         )}
@@ -2062,6 +2373,9 @@ export default function App() {
                         { label: 'Força', icon: <Dumbbell className="w-4 h-4" />, action: () => setActiveTab('cross') },
                         { label: 'Tênis', icon: <Shield className="w-4 h-4" />, action: () => setActiveTab('shoes') },
                         { label: 'Coach AI', icon: <Bot className="w-4 h-4" />, action: () => setActiveTab('coach') },
+                        { label: 'Gmail', icon: <Mail className="w-4 h-4" />, action: () => setActiveTab('gmail') },
+                        { label: 'Contatos', icon: <Contact className="w-4 h-4" />, action: () => setActiveTab('contacts') },
+                        { label: 'Sheets', icon: <FileSpreadsheet className="w-4 h-4" />, action: () => setActiveTab('sheets') },
                         { label: 'Dispositivos', icon: <Bluetooth className="w-4 h-4" />, action: () => setShowDeviceModal(true) },
                         { label: 'Push Chuva', icon: <BellRing className="w-4 h-4" />, action: () => setShowPushModal(true) },
                         { label: 'Cooper', icon: <Activity className="w-4 h-4" />, action: () => setShowCooperModal(true) },
