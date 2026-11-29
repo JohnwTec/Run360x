@@ -1,0 +1,66 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleDevelopmentRegion</key>
+    <string>pt-BR</string>
+    <key>CFBundleDisplayName</key>
+    <string>RUN360X</string>
+    <key>CFBundleExecutable</key>
+    <string>$(EXECUTABLE_NAME)</string>
+    <key>CFBundleIdentifier</key>
+    <string>com.run360x.app</string>
+    <key>CFBundleInfoDictionaryVersion</key>
+    <string>6.0</string>
+    <key>CFBundleName</key>
+    <string>RUN360X</string>
+    <key>CFBundlePackageType</key>
+    <string>APPL</string>
+    <key>CFBundleShortVersionString</key>
+    <string>1.0.0</string>
+    <key>CFBundleVersion</key>
+    <string>1</string>
+    <key>LSRequiresIPhoneOS</key>
+    <true/>
+    <key>MinimumOSVersion</key>
+    <string>16.0</string>
+    <key>UIStatusBarStyle</key>
+    <string>UIStatusBarStyleLightContent</string>
+    <key>UILaunchStoryboardName</key>
+    <string>LaunchScreen</string>
+    <key>UISupportedInterfaceOrientations</key>
+    <array>
+        <string>UIInterfaceOrientationPortrait</string>
+    </array>
+
+    <!-- Permissões nativas de GPS, Apple HealthKit, Movimento e Bluetooth -->
+    <key>NSLocationWhenInUseUsageDescription</key>
+    <string>O RUN360X usa sua localização GPS em tempo real para medir ritmo, distância, elevação e exibir sua rota no mapa tático.</string>
+    <key>NSLocationAlwaysAndWhenInUseUsageDescription</key>
+    <string>Permite continuar gravando seu trajeto GPS, voltas em pista e alertas de áudio mesmo com a tela bloqueada.</string>
+    <key>NSHealthShareUsageDescription</key>
+    <string>Lê sua frequência cardíaca e zonas biométricas do Apple Health / Apple Watch durante a corrida.</string>
+    <key>NSHealthUpdateUsageDescription</key>
+    <string>Salva automaticamente suas corridas de rua, pista, esteira e trail no app Apple Saúde e Fitness.</string>
+    <key>NSMotionUsageDescription</key>
+    <string>Mede cadência (passos por minuto), distância na esteira e variação de altitude com precisão.</string>
+    <key>NSBluetoothAlwaysUsageDescription</key>
+    <string>Conecta sensores cardíacos Bluetooth BLE e sincroniza telemetria com acessórios esportivos.</string>
+
+    <!-- Modos de segundo plano para corrida contínua -->
+    <key>UIBackgroundModes</key>
+    <array>
+        <string>location</string>
+        <string>audio</string>
+        <string>bluetooth-central</string>
+        <string>processing</string>
+    </array>
+
+    <key>UIRequiredDeviceCapabilities</key>
+    <array>
+        <string>arm64</string>
+        <string>gps</string>
+        <string>healthkit</string>
+    </array>
+</dict>
+</plist>

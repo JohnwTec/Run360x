@@ -5,15 +5,11 @@ import {
   Download,
   ImagePlus,
   Loader2,
-  LogIn,
   RefreshCw,
   Send,
-  Sparkles,
   SwitchCamera,
   X,
 } from 'lucide-react';
-import { User as FirebaseUser } from 'firebase/auth';
-import { collection, doc, serverTimestamp, setDoc } from 'firebase/firestore';
 import {
   CommunityHudAnchor,
   CommunityOverlayStyle,
@@ -29,12 +25,10 @@ import {
   renderCompositeSharePng,
 } from '../utils/communityMetrics';
 import { getAgeCategoryFromAge, getAgeCategoryLabel, getGenderLabel } from '../data/rankingsData';
-import { db, handleFirestoreError, OperationType, signInWithGoogle } from '../firebase';
 import { FloatingTelemetryOverlay } from './FloatingTelemetryOverlay';
 
 interface CameraShareComposerModalProps {
   userProfile: UserProfile;
-  firebaseUser: FirebaseUser | null;
   initialWorkout?: WorkoutStats | null;
   onClose: () => void;
   onPublished?: (post: CommunityPost) => void;
@@ -64,7 +58,6 @@ const HUD_ANCHORS: { id: CommunityHudAnchor; label: string }[] = [
 
 export const CameraShareComposerModal: React.FC<CameraShareComposerModalProps> = ({
   userProfile,
-  firebaseUser,
   initialWorkout = null,
   onClose,
   onPublished,
@@ -109,7 +102,6 @@ export const CameraShareComposerModal: React.FC<CameraShareComposerModalProps> =
 
   // Publish & export state
   const [isPublishing, setIsPublishing] = useState<boolean>(false);
-  const [isSigningIn, setIsSigningIn] = useState<boolean>(false);
   const [isDownloading, setIsDownloading] = useState<boolean>(false);
   const [downloaded, setDownloaded] = useState<boolean>(false);
   const [feedbackError, setFeedbackError] = useState<string | null>(null);
@@ -239,7 +231,7 @@ export const CameraShareComposerModal: React.FC<CameraShareComposerModalProps> =
         photoSrc,
         metrics: activeMetrics,
         vibrantText,
-        authorName: userProfile.name || firebaseUser?.displayName || 'Atleta RUN360X',
+        authorName: userProfile.name || 'Atleta RUN360X',
         overlayStyle,
         hudAnchor,
       });
@@ -258,19 +250,7 @@ export const CameraShareComposerModal: React.FC<CameraShareComposerModalProps> =
     }
   };
 
-  const handleSignInAndContinue = async () => {
-    setIsSigningIn(true);
-    setFeedbackError(null);
-    try {
-      await signInWithGoogle();
-    } catch {
-      setFeedbackError('Login com Google cancelado ou indisponível. Você ainda pode publicar localmente ou baixar a foto.');
-    } finally {
-      setIsSigningIn(false);
-    }
-  };
-
-  const handlePublishPost = async (publishLocallyIfOffline = false) => {
+  const handlePublishPost = async () => {
     setIsPublishing(true);
     setFeedbackError(null);
 
@@ -278,64 +258,13 @@ export const CameraShareComposerModal: React.FC<CameraShareComposerModalProps> =
       const photoSrc = resolveCurrentPhotoForExport();
       const safePhoto = photoSrc.length <= 255000 ? photoSrc : COMMUNITY_BACKDROP_PRESETS[0].src;
 
-      const authorName = (
-        userProfile.name?.trim() ||
-        firebaseUser?.displayName?.trim() ||
-        'Atleta RUN360X'
-      ).slice(0, 80);
-
+      const authorName = (userProfile.name?.trim() || 'Atleta RUN360X').slice(0, 80);
       const ageCategoryLabel = getAgeCategoryLabel(getAgeCategoryFromAge(userProfile.age)).slice(0, 40);
       const genderLabel = getGenderLabel(userProfile.gender || 'masculino').slice(0, 24);
       const cleanVibrantText = vibrantText.trim().slice(0, 120);
       const cleanTitle = (activeMetrics.achievementTitle || 'Treino Concluído').slice(0, 90);
       const safeRoute = (activeMetrics.routeLine || []).slice(0, 48).map((p) => String(p).slice(0, 24));
 
-      if (firebaseUser && !publishLocallyIfOffline) {
-        const postRef = doc(collection(db, 'communityPosts'));
-        const payload = {
-          authorId: firebaseUser.uid,
-          authorName,
-          authorAvatar: (firebaseUser.photoURL || (userProfile.gender === 'feminino' ? '🏃‍♀️' : '🏃‍♂️')).slice(0, 300),
-          authorLevel: Math.min(99, Math.max(1, Math.round(userProfile.level || 1))),
-          ageCategoryLabel,
-          genderLabel,
-          achievementTitle: cleanTitle,
-          vibrantText: cleanVibrantText,
-          overlayStyle,
-          hudAnchor,
-          distanceKm: Number(Math.min(500, Math.max(0, activeMetrics.distanceKm)).toFixed(2)),
-          avgPaceMinKm: Number(Math.min(30, Math.max(1.5, activeMetrics.avgPaceMinKm)).toFixed(2)),
-          fastestKmPaceMinKm: Number(
-            Math.min(30, Math.max(1.5, activeMetrics.fastestKmPaceMinKm)).toFixed(2)
-          ),
-          avgSpeedKmh: Number(Math.min(60, Math.max(0, activeMetrics.avgSpeedKmh)).toFixed(1)),
-          durationSeconds: Math.min(86400, Math.max(0, Math.round(activeMetrics.durationSeconds))),
-          xpGained: Math.min(100000, Math.max(0, Math.round(activeMetrics.xpGained))),
-          routeLine: safeRoute,
-          photoDataUrl: safePhoto,
-          visibility: 'community' as const,
-          kudosCount: 0,
-          commentsCount: 0,
-          createdAt: serverTimestamp(),
-        };
-
-        try {
-          await setDoc(postRef, payload);
-        } catch (err) {
-          handleFirestoreError(err, OperationType.CREATE, `communityPosts/${postRef.id}`);
-        }
-
-        const publishedPost: CommunityPost = {
-          id: postRef.id,
-          ...payload,
-          createdAtIso: new Date().toISOString(),
-        };
-        if (onPublished) onPublished(publishedPost);
-        onClose();
-        return;
-      }
-
-      // Local community post fallback when user hasn't connected Google yet
       const localPost: CommunityPost = {
         id: `local-${Date.now()}`,
         authorId: 'local-athlete',
@@ -348,12 +277,12 @@ export const CameraShareComposerModal: React.FC<CameraShareComposerModalProps> =
         vibrantText: cleanVibrantText,
         overlayStyle,
         hudAnchor,
-        distanceKm: activeMetrics.distanceKm,
-        avgPaceMinKm: activeMetrics.avgPaceMinKm,
-        fastestKmPaceMinKm: activeMetrics.fastestKmPaceMinKm,
-        avgSpeedKmh: activeMetrics.avgSpeedKmh,
-        durationSeconds: activeMetrics.durationSeconds,
-        xpGained: activeMetrics.xpGained,
+        distanceKm: Number(Math.min(500, Math.max(0, activeMetrics.distanceKm)).toFixed(2)),
+        avgPaceMinKm: Number(Math.min(30, Math.max(1.5, activeMetrics.avgPaceMinKm)).toFixed(2)),
+        fastestKmPaceMinKm: Number(Math.min(30, Math.max(1.5, activeMetrics.fastestKmPaceMinKm)).toFixed(2)),
+        avgSpeedKmh: Number(Math.min(60, Math.max(0, activeMetrics.avgSpeedKmh)).toFixed(1)),
+        durationSeconds: Math.min(86400, Math.max(0, Math.round(activeMetrics.durationSeconds))),
+        xpGained: Math.min(100000, Math.max(0, Math.round(activeMetrics.xpGained))),
         routeLine: safeRoute,
         photoDataUrl: safePhoto,
         visibility: 'community',
@@ -364,13 +293,8 @@ export const CameraShareComposerModal: React.FC<CameraShareComposerModalProps> =
       };
       if (onPublished) onPublished(localPost);
       onClose();
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Erro ao publicar na comunidade.';
-      setFeedbackError(
-        msg.includes('permission')
-          ? 'Permissão negada ao sincronizar. Verifique seu login Google ou publique localmente.'
-          : 'Não foi possível concluir a publicação agora. Tente novamente.'
-      );
+    } catch {
+      setFeedbackError('Não foi possível salvar a conquista agora. Tente novamente.');
     } finally {
       setIsPublishing(false);
     }
@@ -453,7 +377,7 @@ export const CameraShareComposerModal: React.FC<CameraShareComposerModalProps> =
                 vibrantText={vibrantText}
                 overlayStyle={overlayStyle}
                 hudAnchor={hudAnchor}
-                authorName={userProfile.name || firebaseUser?.displayName || 'Atleta RUN360X'}
+                authorName={userProfile.name || 'Atleta RUN360X'}
               />
 
               {/* Top-Right Camera Quick Controls when Live */}
@@ -750,55 +674,23 @@ export const CameraShareComposerModal: React.FC<CameraShareComposerModalProps> =
 
             {/* Publish & Download Action Buttons */}
             <div className="space-y-2.5 pt-2 border-t border-slate-200/70 dark:border-slate-800">
-              {firebaseUser ? (
-                <button
-                  type="button"
-                  disabled={isPublishing}
-                  onClick={() => handlePublishPost(false)}
-                  className={`w-full min-h-[52px] px-5 py-3 rounded-2xl text-sm font-bold flex items-center justify-center gap-2 transition cursor-pointer shadow-lg disabled:opacity-60 ${
-                    isLight
-                      ? 'bg-orange-500 hover:bg-orange-600 text-white'
-                      : 'bg-gradient-to-r from-cyan-400 to-emerald-400 hover:from-cyan-300 hover:to-emerald-300 text-slate-950'
-                  }`}
-                >
-                  {isPublishing ? (
-                    <Loader2 className="w-5 h-5 animate-spin" />
-                  ) : (
-                    <Send className="w-5 h-5" />
-                  )}
-                  <span>{isPublishing ? 'Publicando na Comunidade...' : 'Publicar na Comunidade Interna'}</span>
-                </button>
-              ) : (
-                <div className="space-y-2">
-                  <button
-                    type="button"
-                    disabled={isSigningIn}
-                    onClick={handleSignInAndContinue}
-                    className={`w-full min-h-[50px] px-5 py-3 rounded-2xl text-sm font-bold flex items-center justify-center gap-2 transition cursor-pointer shadow-lg disabled:opacity-60 ${
-                      isLight
-                        ? 'bg-orange-500 hover:bg-orange-600 text-white'
-                        : 'bg-gradient-to-r from-cyan-400 to-emerald-400 hover:from-cyan-300 hover:to-emerald-300 text-slate-950'
-                    }`}
-                  >
-                    {isSigningIn ? <Loader2 className="w-5 h-5 animate-spin" /> : <LogIn className="w-5 h-5" />}
-                    <span>Conectar com Google para Publicar Ao Vivo</span>
-                  </button>
-
-                  <button
-                    type="button"
-                    disabled={isPublishing}
-                    onClick={() => handlePublishPost(true)}
-                    className={`w-full min-h-[44px] px-4 py-2.5 rounded-xl text-xs font-semibold border flex items-center justify-center gap-2 transition cursor-pointer ${
-                      isLight
-                        ? 'bg-slate-100 hover:bg-slate-200 border-slate-300 text-slate-800'
-                        : 'bg-slate-800 hover:bg-slate-700 border-slate-700 text-slate-200'
-                    }`}
-                  >
-                    <Sparkles className="w-4 h-4" />
-                    <span>Publicar no Meu Feed Local (Sem Login)</span>
-                  </button>
-                </div>
-              )}
+              <button
+                type="button"
+                disabled={isPublishing}
+                onClick={handlePublishPost}
+                className={`w-full min-h-[52px] px-5 py-3 rounded-2xl text-sm font-bold flex items-center justify-center gap-2 transition cursor-pointer shadow-lg disabled:opacity-60 ${
+                  isLight
+                    ? 'bg-orange-500 hover:bg-orange-600 text-white'
+                    : 'bg-gradient-to-r from-cyan-400 to-emerald-400 hover:from-cyan-300 hover:to-emerald-300 text-slate-950'
+                }`}
+              >
+                {isPublishing ? (
+                  <Loader2 className="w-5 h-5 animate-spin" />
+                ) : (
+                  <Send className="w-5 h-5" />
+                )}
+                <span>{isPublishing ? 'Salvando no Feed...' : 'Publicar no Feed de Conquistas'}</span>
+              </button>
 
               <button
                 type="button"

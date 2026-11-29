@@ -1,0 +1,53 @@
+{
+  "packageId": "com.run360x.app",
+  "host": "ais-pre-bmo7z5qbcbw4zux4xtxoij-190080812465.us-east1.run.app",
+  "name": "RUN360X - Corrida Gamificada",
+  "launcherName": "RUN360X",
+  "display": "standalone",
+  "themeColor": "#020617",
+  "themeColorDark": "#020617",
+  "navigationColor": "#020617",
+  "navigationColorDark": "#020617",
+  "navigationDividerColor": "#0F172A",
+  "navigationDividerColorDark": "#0F172A",
+  "backgroundColor": "#020617",
+  "enableNotifications": true,
+  "startUrl": "/",
+  "iconUrl": "https://ais-pre-bmo7z5qbcbw4zux4xtxoij-190080812465.us-east1.run.app/pwa-512x512.png",
+  "maskableIconUrl": "https://ais-pre-bmo7z5qbcbw4zux4xtxoij-190080812465.us-east1.run.app/pwa-maskable-512x512.png",
+  "splashScreenFadeOutDuration": 300,
+  "signingKey": {
+    "path": "./run360x-release.keystore",
+    "alias": "run360x"
+  },
+  "appVersionName": "1.0.0",
+  "appVersionCode": 1,
+  "shortcuts": [
+    {
+      "name": "Iniciar Corrida",
+      "shortName": "Correr",
+      "url": "https://ais-pre-bmo7z5qbcbw4zux4xtxoij-190080812465.us-east1.run.app/?action=start-run",
+      "chosenIconUrl": "https://ais-pre-bmo7z5qbcbw4zux4xtxoij-190080812465.us-east1.run.app/pwa-192x192.png"
+    }
+  ],
+  "generatorApp": "bubblewrap-cli",
+  "webManifestUrl": "https://ais-pre-bmo7z5qbcbw4zux4xtxoij-190080812465.us-east1.run.app/manifest.json",
+  "fallbackType": "customtabs",
+  "features": {
+    "locationDelegation": {
+      "enabled": true
+    },
+    "playBilling": {
+      "enabled": false
+    }
+  },
+  "alphaDependencies": {
+    "enabled": false
+  },
+  "enableSiteSettingsShortcut": true,
+  "isChromeOSOnly": false,
+  "isMetaQuest": false,
+  "fullScopeUrl": "https://ais-pre-bmo7z5qbcbw4zux4xtxoij-190080812465.us-east1.run.app/",
+  "minSdkVersion": 26,
+  "orientation": "portrait"
+}

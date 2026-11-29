@@ -1,0 +1,35 @@
+{
+  "ecosystem": "Xiaomi HyperOS",
+  "targetOS": "HyperOS 1.0 / 2.0 (Android 14/15 Base)",
+  "packageId": "com.run360x.app",
+  "versionName": "1.0.0",
+  "versionCode": 1,
+  "distributionChannels": [
+    "Xiaomi GetApps (.apk / .aab)",
+    "Xiaomi Quick App (.rpk)",
+    "Mi Browser PWA Standalone"
+  ],
+  "hyperOSIntegrations": {
+    "hyperConnect": {
+      "enabled": true,
+      "discoverWearables": ["Xiaomi Watch S3", "Xiaomi Watch S4", "Xiaomi Watch 2 / 2 Pro", "Xiaomi Smart Band 9 / 9 Pro"],
+      "syncProtocol": "MiFitness-BLE-Telemetry"
+    },
+    "superIslandLiveNotification": {
+      "enabled": true,
+      "channelId": "run360x_live_workout",
+      "liveMetrics": ["paceMinKm", "distanceKm", "heartRateBpm", "heartRateZone"]
+    },
+    "batteryOptimizationGuide": {
+      "autostart": true,
+      "batterySaverPolicy": "no_restrictions",
+      "lockInRecents": true,
+      "gpsHighAccuracy": true
+    }
+  },
+  "signing": {
+    "v2SigningEnabled": true,
+    "v3SigningEnabled": true,
+    "keystoreAlias": "run360x-hyperos"
+  }
+}

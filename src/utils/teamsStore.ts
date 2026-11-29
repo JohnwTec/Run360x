@@ -1,17 +1,4 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { User as FirebaseUser } from 'firebase/auth';
-import {
-  collection,
-  doc,
-  getDocs,
-  limit,
-  onSnapshot,
-  query,
-  serverTimestamp,
-  Timestamp,
-  where,
-  writeBatch,
-} from 'firebase/firestore';
 import {
   AddTeamMemberInput,
   CreateTeamInput,
@@ -22,7 +9,6 @@ import {
   UserProfile,
 } from '../types';
 import { COMMUNITY_RANKING_ATHLETES, getAgeCategoryFromAge } from '../data/rankingsData';
-import { db, handleFirestoreError, OperationType } from '../firebase';
 
 const LOCAL_TEAMS_STORAGE_KEY = 'run360x_community_teams_v1';
 const TEAMS_SYNC_EVENT = 'run360x_teams_updated';
@@ -324,13 +310,10 @@ export interface UseCommunityTeamsResult {
 }
 
 export function useCommunityTeams(
-  firebaseUser: FirebaseUser | null,
   userProfile: UserProfile
 ): UseCommunityTeamsResult {
-  const currentActorId = firebaseUser?.uid || 'local-athlete';
-  const [cloudTeams, setCloudTeams] = useState<RunningTeam[]>([]);
+  const currentActorId = 'local-athlete';
   const [localTeams, setLocalTeams] = useState<RunningTeam[]>(() => readLocalTeams());
-  const [isLoadingCloud, setIsLoadingCloud] = useState<boolean>(false);
   const [isMutating, setIsMutating] = useState<boolean>(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
@@ -345,121 +328,8 @@ export function useCommunityTeams(
     };
   }, []);
 
-  // Real-time Firestore listener for community teams + their members subcollection
-  useEffect(() => {
-    if (!firebaseUser) {
-      setCloudTeams([]);
-      setIsLoadingCloud(false);
-      return;
-    }
-
-    setIsLoadingCloud(true);
-    setErrorMessage(null);
-
-    const teamsQuery = query(
-      collection(db, 'teams'),
-      where('visibility', '==', 'community'),
-      limit(40)
-    );
-
-    const unsubscribe = onSnapshot(
-      teamsQuery,
-      async (snapshot) => {
-        try {
-          const loaded: RunningTeam[] = await Promise.all(
-            snapshot.docs.map(async (teamDoc) => {
-              const data = teamDoc.data();
-              const createdTs = data.createdAt as Timestamp | undefined;
-              const updatedTs = data.updatedAt as Timestamp | undefined;
-
-              let members: TeamMember[] = [];
-              try {
-                const membersQuery = query(
-                  collection(db, 'teams', teamDoc.id, 'members'),
-                  where('teamId', '==', teamDoc.id),
-                  limit(50)
-                );
-                const memberSnap = await getDocs(membersQuery);
-                members = memberSnap.docs.map((mDoc) => {
-                  const m = mDoc.data();
-                  const joinedTs = m.joinedAt as Timestamp | undefined;
-                  return {
-                    memberId: String(m.memberId || mDoc.id),
-                    teamId: String(m.teamId || teamDoc.id),
-                    name: String(m.name || 'Atleta'),
-                    avatar: String(m.avatar || '🏃'),
-                    role: m.role === 'capitao' ? 'capitao' : 'integrante',
-                    city: String(m.city || ''),
-                    ageCategory: m.ageCategory || '21-30',
-                    gender: m.gender === 'feminino' ? 'feminino' : 'masculino',
-                    totalPoints: Number(m.totalPoints || 0),
-                    totalKm: Number(m.totalKm || 0),
-                    monthlyPoints: Number(m.monthlyPoints || 0),
-                    monthlyKm: Number(m.monthlyKm || 0),
-                    avgPaceMinKm: Number(m.avgPaceMinKm || 5.2),
-                    addedBy: String(m.addedBy || data.creatorId || ''),
-                    joinedAtIso: joinedTs?.toDate ? joinedTs.toDate().toISOString() : new Date().toISOString(),
-                  };
-                });
-                members.sort((a, b) => {
-                  if (a.role === 'capitao' && b.role !== 'capitao') return -1;
-                  if (b.role === 'capitao' && a.role !== 'capitao') return 1;
-                  return b.totalPoints - a.totalPoints;
-                });
-              } catch (memberErr) {
-                try {
-                  handleFirestoreError(memberErr, OperationType.LIST, `teams/${teamDoc.id}/members`);
-                } catch {
-                  // Logged via structured handler
-                }
-              }
-
-              return {
-                id: teamDoc.id,
-                name: String(data.name || 'Equipe'),
-                tag: String(data.tag || 'RUN'),
-                city: String(data.city || 'Brasil'),
-                motto: String(data.motto || ''),
-                emblem: String(data.emblem || '⚡'),
-                accentColor: (data.accentColor as TeamAccentColor) || 'cyan',
-                creatorId: String(data.creatorId || ''),
-                creatorName: String(data.creatorName || 'Capitão'),
-                memberCount: Number(data.memberCount || Math.max(1, members.length)),
-                totalPoints: Number(data.totalPoints || 0),
-                totalKm: Number(data.totalKm || 0),
-                monthlyPoints: Number(data.monthlyPoints || 0),
-                monthlyKm: Number(data.monthlyKm || 0),
-                avgPaceMinKm: Number(data.avgPaceMinKm || 5.2),
-                visibility: 'community',
-                createdAtIso: createdTs?.toDate ? createdTs.toDate().toISOString() : new Date().toISOString(),
-                updatedAtIso: updatedTs?.toDate ? updatedTs.toDate().toISOString() : new Date().toISOString(),
-                members,
-                isLocalOnly: false,
-              };
-            })
-          );
-
-          setCloudTeams(loaded);
-        } finally {
-          setIsLoadingCloud(false);
-        }
-      },
-      (err) => {
-        setIsLoadingCloud(false);
-        setErrorMessage('Não foi possível sincronizar as equipes da nuvem agora.');
-        try {
-          handleFirestoreError(err, OperationType.LIST, 'teams');
-        } catch {
-          // Handled gracefully
-        }
-      }
-    );
-
-    return () => unsubscribe();
-  }, [firebaseUser]);
-
   const teams = useMemo(() => {
-    const merged = [...cloudTeams, ...localTeams, ...STARTER_COMMUNITY_TEAMS];
+    const merged = [...localTeams, ...STARTER_COMMUNITY_TEAMS];
     const seen = new Set<string>();
     const unique: RunningTeam[] = [];
     for (const t of merged) {
@@ -469,18 +339,12 @@ export function useCommunityTeams(
       }
     }
     return unique;
-  }, [cloudTeams, localTeams]);
+  }, [localTeams]);
 
-  const isTeamCreator = useCallback(
-    (team: RunningTeam): boolean => {
-      if (team.isStarterTeam) return false;
-      if (team.isLocalOnly) {
-        return team.creatorId === 'local-athlete' || (Boolean(firebaseUser) && team.creatorId === firebaseUser?.uid);
-      }
-      return Boolean(firebaseUser) && team.creatorId === firebaseUser?.uid;
-    },
-    [firebaseUser]
-  );
+  const isTeamCreator = useCallback((team: RunningTeam): boolean => {
+    if (team.isStarterTeam) return false;
+    return team.creatorId === 'local-athlete' || Boolean(team.isLocalOnly);
+  }, []);
 
   const createTeam = useCallback(
     async (input: CreateTeamInput): Promise<RunningTeam | null> => {
@@ -529,11 +393,7 @@ export function useCommunityTeams(
 
         const agg = computeTeamAggregates(addedMembers);
         const nowIso = new Date().toISOString();
-        const creatorName = (
-          userProfile.name?.trim() ||
-          firebaseUser?.displayName ||
-          'Capitão RUN360X'
-        ).slice(0, 80);
+        const creatorName = (userProfile.name?.trim() || 'Capitão RUN360X').slice(0, 80);
 
         const newTeam: RunningTeam = {
           id: teamId,
@@ -550,74 +410,21 @@ export function useCommunityTeams(
           createdAtIso: nowIso,
           updatedAtIso: nowIso,
           members: addedMembers,
-          isLocalOnly: !firebaseUser,
+          isLocalOnly: true,
         };
 
-        if (firebaseUser) {
-          const batch = writeBatch(db);
-          const teamRef = doc(db, 'teams', teamId);
-          batch.set(teamRef, {
-            name: newTeam.name,
-            tag: newTeam.tag,
-            city: newTeam.city,
-            motto: newTeam.motto,
-            emblem: newTeam.emblem,
-            accentColor: newTeam.accentColor,
-            creatorId: firebaseUser.uid,
-            creatorName: newTeam.creatorName,
-            memberCount: newTeam.memberCount,
-            totalPoints: newTeam.totalPoints,
-            totalKm: newTeam.totalKm,
-            monthlyPoints: newTeam.monthlyPoints,
-            monthlyKm: newTeam.monthlyKm,
-            avgPaceMinKm: newTeam.avgPaceMinKm,
-            visibility: 'community',
-            createdAt: serverTimestamp(),
-            updatedAt: serverTimestamp(),
-          });
-
-          for (const member of addedMembers) {
-            const memberRef = doc(db, 'teams', teamId, 'members', member.memberId);
-            batch.set(memberRef, {
-              teamId,
-              memberId: member.memberId,
-              name: member.name,
-              avatar: member.avatar,
-              role: member.role,
-              city: member.city,
-              ageCategory: member.ageCategory,
-              gender: member.gender,
-              totalPoints: member.totalPoints,
-              totalKm: member.totalKm,
-              monthlyPoints: member.monthlyPoints,
-              monthlyKm: member.monthlyKm,
-              avgPaceMinKm: member.avgPaceMinKm,
-              addedBy: firebaseUser.uid,
-              joinedAt: serverTimestamp(),
-            });
-          }
-
-          await batch.commit();
-        } else {
-          const updated = [newTeam, ...readLocalTeams()];
-          writeLocalTeams(updated);
-          setLocalTeams(updated);
-        }
-
+        const updated = [newTeam, ...readLocalTeams()];
+        writeLocalTeams(updated);
+        setLocalTeams(updated);
         return newTeam;
-      } catch (err) {
-        setErrorMessage('Não foi possível criar a equipe. Verifique sua conexão e tente novamente.');
-        try {
-          handleFirestoreError(err, OperationType.CREATE, 'teams');
-        } catch {
-          // Handled in UI
-        }
+      } catch {
+        setErrorMessage('Não foi possível salvar a equipe no dispositivo.');
         return null;
       } finally {
         setIsMutating(false);
       }
     },
-    [currentActorId, firebaseUser, userProfile]
+    [currentActorId, userProfile]
   );
 
   const addMemberToTeam = useCallback(
@@ -674,63 +481,27 @@ export function useCommunityTeams(
       setErrorMessage(null);
 
       try {
-        if (!target.isLocalOnly && firebaseUser) {
-          const batch = writeBatch(db);
-          const memberRef = doc(db, 'teams', teamId, 'members', memberId);
-          const teamRef = doc(db, 'teams', teamId);
-
-          batch.set(memberRef, {
-            teamId,
-            memberId: newMember.memberId,
-            name: newMember.name,
-            avatar: newMember.avatar,
-            role: newMember.role,
-            city: newMember.city,
-            ageCategory: newMember.ageCategory,
-            gender: newMember.gender,
-            totalPoints: newMember.totalPoints,
-            totalKm: newMember.totalKm,
-            monthlyPoints: newMember.monthlyPoints,
-            monthlyKm: newMember.monthlyKm,
-            avgPaceMinKm: newMember.avgPaceMinKm,
-            addedBy: firebaseUser.uid,
-            joinedAt: serverTimestamp(),
-          });
-
-          batch.update(teamRef, {
-            ...nextAgg,
-            updatedAt: serverTimestamp(),
-          });
-
-          await batch.commit();
-        } else {
-          const nextLocal = readLocalTeams().map((t) =>
-            t.id === teamId
-              ? {
-                  ...t,
-                  ...nextAgg,
-                  members: nextMembers,
-                  updatedAtIso: new Date().toISOString(),
-                }
-              : t
-          );
-          writeLocalTeams(nextLocal);
-          setLocalTeams(nextLocal);
-        }
+        const nextLocal = readLocalTeams().map((t) =>
+          t.id === teamId
+            ? {
+                ...t,
+                ...nextAgg,
+                members: nextMembers,
+                updatedAtIso: new Date().toISOString(),
+              }
+            : t
+        );
+        writeLocalTeams(nextLocal);
+        setLocalTeams(nextLocal);
         return true;
-      } catch (err) {
+      } catch {
         setErrorMessage('Não foi possível adicionar o integrante agora.');
-        try {
-          handleFirestoreError(err, OperationType.WRITE, `teams/${teamId}/members/${memberId}`);
-        } catch {
-          // Handled
-        }
         return false;
       } finally {
         setIsMutating(false);
       }
     },
-    [currentActorId, firebaseUser, isTeamCreator, teams]
+    [currentActorId, isTeamCreator, teams]
   );
 
   const removeMemberFromTeam = useCallback(
@@ -755,42 +526,27 @@ export function useCommunityTeams(
       setErrorMessage(null);
 
       try {
-        if (!target.isLocalOnly && firebaseUser) {
-          const batch = writeBatch(db);
-          batch.delete(doc(db, 'teams', teamId, 'members', memberId));
-          batch.update(doc(db, 'teams', teamId), {
-            ...nextAgg,
-            updatedAt: serverTimestamp(),
-          });
-          await batch.commit();
-        } else {
-          const nextLocal = readLocalTeams().map((t) =>
-            t.id === teamId
-              ? {
-                  ...t,
-                  ...nextAgg,
-                  members: nextMembers,
-                  updatedAtIso: new Date().toISOString(),
-                }
-              : t
-          );
-          writeLocalTeams(nextLocal);
-          setLocalTeams(nextLocal);
-        }
+        const nextLocal = readLocalTeams().map((t) =>
+          t.id === teamId
+            ? {
+                ...t,
+                ...nextAgg,
+                members: nextMembers,
+                updatedAtIso: new Date().toISOString(),
+              }
+            : t
+        );
+        writeLocalTeams(nextLocal);
+        setLocalTeams(nextLocal);
         return true;
-      } catch (err) {
+      } catch {
         setErrorMessage('Não foi possível remover o integrante agora.');
-        try {
-          handleFirestoreError(err, OperationType.DELETE, `teams/${teamId}/members/${memberId}`);
-        } catch {
-          // Handled
-        }
         return false;
       } finally {
         setIsMutating(false);
       }
     },
-    [firebaseUser, isTeamCreator, teams]
+    [isTeamCreator, teams]
   );
 
   const deleteTeam = useCallback(
@@ -805,38 +561,24 @@ export function useCommunityTeams(
       setErrorMessage(null);
 
       try {
-        if (!target.isLocalOnly && firebaseUser) {
-          const batch = writeBatch(db);
-          for (const m of target.members) {
-            batch.delete(doc(db, 'teams', teamId, 'members', m.memberId));
-          }
-          batch.delete(doc(db, 'teams', teamId));
-          await batch.commit();
-        } else {
-          const nextLocal = readLocalTeams().filter((t) => t.id !== teamId);
-          writeLocalTeams(nextLocal);
-          setLocalTeams(nextLocal);
-        }
+        const nextLocal = readLocalTeams().filter((t) => t.id !== teamId);
+        writeLocalTeams(nextLocal);
+        setLocalTeams(nextLocal);
         return true;
-      } catch (err) {
+      } catch {
         setErrorMessage('Não foi possível excluir a equipe agora.');
-        try {
-          handleFirestoreError(err, OperationType.DELETE, `teams/${teamId}`);
-        } catch {
-          // Handled
-        }
         return false;
       } finally {
         setIsMutating(false);
       }
     },
-    [firebaseUser, isTeamCreator, teams]
+    [isTeamCreator, teams]
   );
 
   return {
     teams,
     currentActorId,
-    isLoadingCloud,
+    isLoadingCloud: false,
     isMutating,
     errorMessage,
     clearError: () => setErrorMessage(null),

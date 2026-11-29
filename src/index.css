@@ -1,4 +1,5 @@
 @import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
 
 @keyframes neonUnlock {
   0% {
@@ -289,11 +290,132 @@
   text-shadow: -3px 0 8px rgba(34, 211, 238, 0.55), 3px 0 8px rgba(249, 115, 22, 0.45);
 }
 
+/* Heart Rate Combat Zone (Z4 & Z5) — Neon Red Chromatic Color Distortion */
+@keyframes combatNeonPulseZ4 {
+  0%, 100% {
+    box-shadow: 0 0 26px rgba(255, 23, 68, 0.36), inset 0 0 24px rgba(255, 23, 68, 0.14);
+    filter: saturate(1.18) contrast(1.04);
+  }
+  50% {
+    box-shadow: 0 0 46px rgba(255, 23, 68, 0.62), inset 0 0 36px rgba(244, 63, 94, 0.24);
+    filter: saturate(1.32) contrast(1.08) hue-rotate(-5deg);
+  }
+}
+
+@keyframes combatNeonPulseZ5 {
+  0%, 100% {
+    box-shadow: 0 0 34px rgba(255, 0, 51, 0.52), inset 0 0 30px rgba(255, 0, 51, 0.22);
+    filter: saturate(1.32) contrast(1.08) hue-rotate(-6deg);
+  }
+  45% {
+    box-shadow: 0 0 62px rgba(255, 0, 68, 0.82), inset 0 0 48px rgba(255, 23, 68, 0.34);
+    filter: saturate(1.52) contrast(1.14) hue-rotate(-14deg);
+  }
+  52% {
+    box-shadow: 0 0 42px rgba(255, 0, 51, 0.6), inset 0 0 32px rgba(255, 23, 68, 0.24);
+    filter: saturate(1.38) contrast(1.1) hue-rotate(-4deg);
+  }
+}
+
+@keyframes combatChromaticShift {
+  0%, 82%, 100% {
+    transform: translate3d(0, 0, 0);
+    opacity: 0.32;
+  }
+  85% {
+    transform: translate3d(-3px, 0, 0);
+    opacity: 0.68;
+  }
+  89% {
+    transform: translate3d(3px, 0, 0);
+    opacity: 0.78;
+  }
+  93% {
+    transform: translate3d(-1.5px, 0, 0);
+    opacity: 0.5;
+  }
+}
+
+@keyframes combatScanSweep {
+  0% {
+    transform: translate3d(0, -110%, 0);
+    opacity: 0;
+  }
+  20% {
+    opacity: 0.55;
+  }
+  80% {
+    opacity: 0.4;
+  }
+  100% {
+    transform: translate3d(0, 210%, 0);
+    opacity: 0;
+  }
+}
+
+@keyframes combatVignetteBreath {
+  0%, 100% {
+    opacity: 0.62;
+  }
+  50% {
+    opacity: 1;
+  }
+}
+
+.hud-combat-neon-card {
+  animation: combatNeonPulseZ4 var(--hr-pulse-duration, 0.85s) ease-in-out infinite;
+}
+
+.hud-combat-neon-card-z5 {
+  animation: combatNeonPulseZ5 var(--hr-pulse-duration, 0.65s) ease-in-out infinite;
+}
+
+.hud-combat-chromatic-text {
+  text-shadow:
+    -2.5px 0 6px rgba(255, 0, 60, 0.85),
+    2.5px 0 6px rgba(255, 68, 0, 0.65),
+    0 0 18px rgba(255, 23, 68, 0.55);
+}
+
+.hud-combat-chromatic-text-z5 {
+  text-shadow:
+    -3.5px 0 8px rgba(255, 0, 51, 0.95),
+    3.5px 0 8px rgba(255, 0, 128, 0.78),
+    0 0 26px rgba(255, 23, 68, 0.8);
+}
+
+.hud-combat-chromatic-layer {
+  animation: combatChromaticShift 2.2s steps(2, end) infinite;
+  will-change: transform, opacity;
+}
+
+.hud-combat-chromatic-layer-z5 {
+  animation: combatChromaticShift 1.25s steps(2, end) infinite;
+  will-change: transform, opacity;
+}
+
+.hud-combat-scan-bar {
+  animation: combatScanSweep 2.4s linear infinite;
+  will-change: transform, opacity;
+}
+
+.hud-combat-vignette-pulse {
+  animation: combatVignetteBreath var(--hr-pulse-duration, 0.75s) ease-in-out infinite;
+  will-change: opacity;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .hud-motion-blur-streaks::before,
   .hud-motion-blur-streaks::after,
-  .hud-hyperspeed-card {
+  .hud-hyperspeed-card,
+  .hud-combat-neon-card,
+  .hud-combat-neon-card-z5,
+  .hud-combat-chromatic-layer,
+  .hud-combat-chromatic-layer-z5,
+  .hud-combat-scan-bar,
+  .hud-combat-vignette-pulse {
     animation: none;
   }
 }
+
 

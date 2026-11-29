@@ -310,6 +310,81 @@ class TacticalAudioEngine {
     }
   }
 
+  // Critical intensity cardiac combat sound when entering Heart Rate Zone 4 or Zone 5
+  playCriticalIntensitySound(zone: 4 | 5 = 4) {
+    if (!this.settings.enabled) return;
+    this.initCtx();
+    if (!this.ctx) return;
+
+    const now = this.ctx.currentTime;
+    const vol = this.settings.volume;
+    const isZone5 = zone === 5;
+
+    // 1. Sub-bass double cardiac thump ("lub-dub")
+    const beats = isZone5
+      ? [
+          { offset: 0, startFreq: 112, endFreq: 42, peak: 0.32 },
+          { offset: 0.17, startFreq: 132, endFreq: 46, peak: 0.28 },
+          { offset: 0.36, startFreq: 145, endFreq: 48, peak: 0.34 },
+        ]
+      : [
+          { offset: 0, startFreq: 98, endFreq: 40, peak: 0.26 },
+          { offset: 0.19, startFreq: 118, endFreq: 44, peak: 0.24 },
+        ];
+
+    beats.forEach(({ offset, startFreq, endFreq, peak }) => {
+      const subOsc = this.ctx!.createOscillator();
+      const subGain = this.ctx!.createGain();
+
+      subOsc.type = 'sine';
+      subOsc.frequency.setValueAtTime(startFreq, now + offset);
+      subOsc.frequency.exponentialRampToValueAtTime(endFreq, now + offset + 0.14);
+
+      subGain.gain.setValueAtTime(0.001, now + offset);
+      subGain.gain.linearRampToValueAtTime(peak * vol, now + offset + 0.015);
+      subGain.gain.exponentialRampToValueAtTime(0.001, now + offset + 0.16);
+
+      subOsc.connect(subGain);
+      subGain.connect(this.ctx!.destination);
+
+      subOsc.start(now + offset);
+      subOsc.stop(now + offset + 0.17);
+    });
+
+    // 2. High-tension resonant neon-red synth alarm sweep (filtered sawtooth)
+    const pulseCount = isZone5 ? 3 : 2;
+    const pulseSpacing = isZone5 ? 0.16 : 0.2;
+
+    for (let i = 0; i < pulseCount; i++) {
+      const startT = now + 0.04 + i * pulseSpacing;
+      const osc = this.ctx.createOscillator();
+      const filter = this.ctx.createBiquadFilter();
+      const gain = this.ctx.createGain();
+
+      osc.type = 'sawtooth';
+      const f0 = isZone5 ? 540 + i * 110 : 420 + i * 75;
+      const f1 = isZone5 ? 1180 + i * 140 : 860 + i * 90;
+
+      osc.frequency.setValueAtTime(f0, startT);
+      osc.frequency.exponentialRampToValueAtTime(f1, startT + 0.11);
+
+      filter.type = 'bandpass';
+      filter.frequency.setValueAtTime(isZone5 ? 1400 : 1050, startT);
+      filter.Q.setValueAtTime(3.2, startT);
+
+      gain.gain.setValueAtTime(0.001, startT);
+      gain.gain.linearRampToValueAtTime((isZone5 ? 0.2 : 0.15) * vol, startT + 0.015);
+      gain.gain.exponentialRampToValueAtTime(0.001, startT + 0.13);
+
+      osc.connect(filter);
+      filter.connect(gain);
+      gain.connect(this.ctx.destination);
+
+      osc.start(startT);
+      osc.stop(startT + 0.14);
+    }
+  }
+
   // Fanfare sweep when overtaking the Ghost Runner
   playGhostOvertakeSound() {
     if (!this.settings.enabled) return;

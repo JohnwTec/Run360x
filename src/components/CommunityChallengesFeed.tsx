@@ -1,20 +1,15 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import {
   Search,
-  Sparkles,
   MapPin,
   Calendar,
   Award,
   Users,
   CheckCircle2,
   ExternalLink,
-  Flame,
   Filter,
-  RefreshCw,
-  Globe,
   Radio,
   Zap,
-  ChevronRight,
   ShieldCheck,
 } from 'lucide-react';
 import { tacticalAudio } from '../utils/audio';
@@ -24,6 +19,7 @@ export interface CommunityChallenge {
   title: string;
   organizer: string;
   location: string;
+  cityKey: string;
   date: string;
   distances: string;
   xpReward: number;
@@ -35,88 +31,212 @@ export interface CommunityChallenge {
   accepted?: boolean;
 }
 
-interface GroundingSource {
-  title: string;
-  uri: string;
-}
-
 interface CommunityChallengesFeedProps {
   theme?: 'dark' | 'light';
   onAcceptChallenge?: (challenge: CommunityChallenge) => void;
 }
 
-const INITIAL_FALLBACK_EVENTS: CommunityChallenge[] = [
+const LOCAL_CHALLENGES_CATALOG: CommunityChallenge[] = [
   {
     id: 'evt-sp-marathon',
     title: 'Maratona Internacional de São Paulo',
-    organizer: 'Yescom / Prefeitura de SP',
+    organizer: 'Yescom / Circuito SP',
     location: 'Parque do Ibirapuera, São Paulo - SP',
-    date: '05 de Abril de 2026',
+    cityKey: 'sao paulo',
+    date: 'Abril · Etapa Principal',
     distances: '5K, 10K, 21K, 42K',
     xpReward: 1200,
     challengeType: 'Maratona',
     difficulty: 'Avançado',
-    description: 'A corrida mais emblemática do asfalto paulistano. Passe pelas avenidas Faria Lima, 23 de Maio e do Estado vencendo a névoa urbana.',
-    searchUrl: 'https://www.yescom.com.br/maratonadesaopaulo/2026/',
+    description: 'A corrida mais emblemática do asfalto paulistano. Percorra as grandes avenidas e vença a névoa urbana.',
+    searchUrl: 'https://www.yescom.com.br/',
     participantsCount: 482,
   },
   {
     id: 'evt-circuito-estacoes',
-    title: 'Circuito das Estações 2026 - Etapa Outono',
-    organizer: 'O2 Corre / Asics',
+    title: 'Circuito das Estações — Etapa Outono',
+    organizer: 'O2 Corre',
     location: 'Pacaembu, São Paulo - SP',
-    date: '19 de Maio de 2026',
+    cityKey: 'sao paulo',
+    date: 'Maio · Domingo 07:00',
     distances: '5K, 10K, 13K',
     xpReward: 650,
     challengeType: 'Corrida de Rua',
     difficulty: 'Intermediário',
-    description: 'Desafio clássico do circuito nacional. Acelere nas ladeiras do Pacaembu e conquiste a insígnia tática de Outono.',
+    description: 'Desafio clássico do circuito nacional. Acelere nas ladeiras do Pacaembu e conquiste a insígnia tática.',
     searchUrl: 'https://www.circuitodasestacoes.com.br/',
     participantsCount: 310,
-  },
-  {
-    id: 'evt-rio-half',
-    title: 'Meia Maratona do Rio de Janeiro',
-    organizer: 'Spike Events / Prefeitura RJ',
-    location: 'Avenida Atlântica, Copacabana - Rio de Janeiro, RJ',
-    date: '21 de Junho de 2026',
-    distances: '5K, 21K',
-    xpReward: 900,
-    challengeType: 'Meia Maratona',
-    difficulty: 'Avançado',
-    description: 'Corrida veloz pela orla das praias do Leblon, Ipanema e Copacabana. Ideal para bater seu Recorde Pessoal de Pace.',
-    searchUrl: 'https://meiamaratonadorio.com.br/',
-    participantsCount: 529,
-  },
-  {
-    id: 'evt-night-run',
-    title: 'Night Run Circuito Neon - Etapa Noturna',
-    organizer: 'RunLevel Community / O2',
-    location: 'Parque Barigui, Curitiba - PR',
-    date: '11 de Julho de 2026',
-    distances: '5K, 10K',
-    xpReward: 500,
-    challengeType: 'Desafio Noturno',
-    difficulty: 'Iniciante',
-    description: 'Corrida sob luzes estroboscópicas e música eletrônica. Ilumine seu mapa tático no Parque Barigui.',
-    searchUrl: 'https://www.nightrun.com.br/',
-    participantsCount: 215,
   },
   {
     id: 'evt-k21-trail',
     title: 'K21 Trail Run Serra do Mar',
     organizer: 'K Series Brasil',
     location: 'Maresias / São Sebastião - SP',
-    date: '16 de Agosto de 2026',
+    cityKey: 'sao paulo',
+    date: 'Agosto · Sábado 07:30',
     distances: '10K, 21K Trail',
     xpReward: 1100,
     challengeType: 'Trail Run',
     difficulty: 'Elite',
-    description: 'Desafio técnico de montanha com altimetria elevada, lama e praias selvagens. Para atletas que buscam limite extremo.',
+    description: 'Desafio técnico de montanha com altimetria elevada, trilhas costeiras e força mental extrema.',
     searchUrl: 'https://k21series.com/',
     participantsCount: 178,
   },
+  {
+    id: 'evt-rio-half',
+    title: 'Meia Maratona do Rio de Janeiro',
+    organizer: 'Circuito Orla RJ',
+    location: 'Avenida Atlântica, Copacabana - Rio de Janeiro, RJ',
+    cityKey: 'rio de janeiro',
+    date: 'Junho · Domingo 06:30',
+    distances: '5K, 21K',
+    xpReward: 900,
+    challengeType: 'Meia Maratona',
+    difficulty: 'Avançado',
+    description: 'Percurso rápido pela orla do Leblon, Ipanema e Copacabana. Ideal para bater seu Recorde Pessoal.',
+    searchUrl: 'https://meiamaratonadorio.com.br/',
+    participantsCount: 529,
+  },
+  {
+    id: 'evt-rio-night',
+    title: 'Night Run Aterro do Flamengo',
+    organizer: 'Night Run Brasil',
+    location: 'Aterro do Flamengo, Rio de Janeiro - RJ',
+    cityKey: 'rio de janeiro',
+    date: 'Setembro · Sábado 19:30',
+    distances: '5K, 10K',
+    xpReward: 550,
+    challengeType: 'Desafio Noturno',
+    difficulty: 'Iniciante',
+    description: 'Traçado totalmente plano à beira da Baía de Guanabara com iluminação tática e música eletrônica.',
+    searchUrl: 'https://www.nightrun.com.br/',
+    participantsCount: 342,
+  },
+  {
+    id: 'evt-night-run-cwb',
+    title: 'Night Run Circuito Neon — Parque Barigui',
+    organizer: 'Run360X Community',
+    location: 'Parque Barigui, Curitiba - PR',
+    cityKey: 'curitiba',
+    date: 'Julho · Sábado 20:00',
+    distances: '5K, 10K',
+    xpReward: 500,
+    challengeType: 'Desafio Noturno',
+    difficulty: 'Iniciante',
+    description: 'Corrida noturna sob clima frio e pista rápida ao redor do lago do Barigui.',
+    searchUrl: 'https://www.nightrun.com.br/',
+    participantsCount: 215,
+  },
+  {
+    id: 'evt-cwb-marathon',
+    title: 'Maratona Ecológica de Curitiba',
+    organizer: 'Circuito Sul',
+    location: 'Centro Cívico, Curitiba - PR',
+    cityKey: 'curitiba',
+    date: 'Novembro · Domingo 06:00',
+    distances: '5K, 10K, 21K, 42K',
+    xpReward: 1150,
+    challengeType: 'Maratona',
+    difficulty: 'Avançado',
+    description: 'Altimetria exigente pelos principais parques curitibanos. Teste sua resistência e gestão de pace.',
+    searchUrl: 'https://www.maratonadecuritiba.com.br/',
+    participantsCount: 289,
+  },
+  {
+    id: 'evt-bh-pampulha',
+    title: 'Volta Internacional da Pampulha',
+    organizer: 'Circuito Minas',
+    location: 'Lagoa da Pampulha, Belo Horizonte - MG',
+    cityKey: 'belo horizonte',
+    date: 'Dezembro · Domingo 07:30',
+    distances: '18K',
+    xpReward: 950,
+    challengeType: 'Corrida de Rua',
+    difficulty: 'Avançado',
+    description: 'Tradicional percurso de 18 km contornando a orla da Lagoa da Pampulha com ritmo forte.',
+    searchUrl: 'https://www.yescom.com.br/',
+    participantsCount: 412,
+  },
+  {
+    id: 'evt-bsb-eixo',
+    title: 'Meia Maratona do Eixo Monumental',
+    organizer: 'Capital Run DF',
+    location: 'Esplanada dos Ministérios, Brasília - DF',
+    cityKey: 'brasilia',
+    date: 'Maio · Domingo 06:30',
+    distances: '5K, 10K, 21K',
+    xpReward: 850,
+    challengeType: 'Meia Maratona',
+    difficulty: 'Intermediário',
+    description: 'Avenidas largas e retas longas ideais para manter cadência constante e negative split.',
+    searchUrl: 'https://www.circuitodasestacoes.com.br/',
+    participantsCount: 248,
+  },
+  {
+    id: 'evt-poa-orla',
+    title: 'Maratona de Porto Alegre — Orla Guaíba',
+    organizer: 'CORPA / POA Run',
+    location: 'Parque Marinha do Brasil, Porto Alegre - RS',
+    cityKey: 'porto alegre',
+    date: 'Junho · Domingo 07:00',
+    distances: '7K, 21K, 42K',
+    xpReward: 1200,
+    challengeType: 'Maratona',
+    difficulty: 'Avançado',
+    description: 'Uma das maratonas mais rápidas e planas do Brasil, com clima perfeito para recorde pessoal.',
+    searchUrl: 'https://maratonadepoa.com.br/',
+    participantsCount: 394,
+  },
+  {
+    id: 'evt-floripa-trail',
+    title: 'Desafio da Ilha Trail & Beira-Mar',
+    organizer: 'Ilha Trail Club',
+    location: 'Lagoa da Conceição, Florianópolis - SC',
+    cityKey: 'florianopolis',
+    date: 'Outubro · Sábado 07:00',
+    distances: '10K, 21K Trail',
+    xpReward: 1050,
+    challengeType: 'Trail Run',
+    difficulty: 'Elite',
+    description: 'Dunas, trilhas de mata atlântica e visual panorâmico da ilha em uma prova inesquecível.',
+    searchUrl: 'https://k21series.com/',
+    participantsCount: 203,
+  },
+  {
+    id: 'evt-global-run360',
+    title: 'Desafio Semanal Run360X — 15 km Acumulados',
+    organizer: 'Comunidade Run360X',
+    location: 'Qualquer Cidade (GPS ou Esteira)',
+    cityKey: 'todas',
+    date: 'Aberto Todas as Semanas',
+    distances: '5K, 10K, 15K',
+    xpReward: 600,
+    challengeType: 'Corrida de Rua',
+    difficulty: 'Iniciante',
+    description: 'Complete 15 km somados na semana em qualquer terreno (rua, pista, trail ou esteira) e desbloqueie bônus de XP.',
+    searchUrl: '#',
+    participantsCount: 640,
+  },
 ];
+
+const POPULAR_CITIES = [
+  'Todas as Cidades',
+  'São Paulo, SP',
+  'Rio de Janeiro, RJ',
+  'Curitiba, PR',
+  'Belo Horizonte, MG',
+  'Brasília, DF',
+  'Porto Alegre, RS',
+  'Florianópolis, SC',
+];
+
+function normalizeText(value: string): string {
+  return value
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .trim();
+}
 
 export const CommunityChallengesFeed: React.FC<CommunityChallengesFeedProps> = ({
   theme = 'dark',
@@ -124,86 +244,22 @@ export const CommunityChallengesFeed: React.FC<CommunityChallengesFeedProps> = (
 }) => {
   const isLight = theme === 'light';
 
-  const [locationQuery, setLocationQuery] = useState('São Paulo, SP');
+  const [locationQuery, setLocationQuery] = useState('');
+  const [selectedCity, setSelectedCity] = useState<string>('Todas as Cidades');
   const [selectedCategory, setSelectedCategory] = useState<string>('todas');
-  const [events, setEvents] = useState<CommunityChallenge[]>(INITIAL_FALLBACK_EVENTS);
-  const [groundingSources, setGroundingSources] = useState<GroundingSource[]>([]);
-  const [isLoading, setIsLoading] = useState<boolean>(false);
   const [acceptedIds, setAcceptedIds] = useState<Set<string>>(new Set());
-  const [lastSearchedCity, setLastSearchedCity] = useState<string>('São Paulo, SP');
 
-  // Load accepted challenges from localStorage on mount
   useEffect(() => {
     try {
       const saved = localStorage.getItem('runlevel_accepted_challenges');
       if (saved) {
         setAcceptedIds(new Set(JSON.parse(saved)));
       }
-    } catch (e) {
-      console.error(e);
+    } catch {
+      // Ignore malformed local storage
     }
   }, []);
 
-  // Fetch events using Google Search Grounding backend route
-  const handleSearchEvents = async (cityToSearch = locationQuery) => {
-    setIsLoading(true);
-    setGroundingSources([]);
-    try {
-      const response = await fetch('/api/community-challenges', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          location: cityToSearch,
-          category: selectedCategory,
-        }),
-      });
-
-      if (!response.ok) {
-        throw new Error('Falha na resposta da API');
-      }
-
-      const data = await response.json();
-
-      if (Array.isArray(data.events) && data.events.length > 0) {
-        // Map data to ensure valid CommunityChallenge structure
-        const formattedEvents: CommunityChallenge[] = data.events.map((e: any, idx: number) => ({
-          id: e.id || `evt-ai-${Date.now()}-${idx}`,
-          title: e.title || 'Desafio de Corrida da Comunidade',
-          organizer: e.organizer || 'Comunidade Corredores de Rua',
-          location: e.location || cityToSearch,
-          date: e.date || 'Data a confirmar em breve',
-          distances: e.distances || '5K, 10K',
-          xpReward: typeof e.xpReward === 'number' ? e.xpReward : 500,
-          challengeType: e.challengeType || 'Corrida de Rua',
-          difficulty: e.difficulty || 'Intermediário',
-          description: e.description || 'Desafio tático verificado via busca oficial do Google.',
-          searchUrl: e.searchUrl || '#',
-          participantsCount: e.participantsCount || Math.floor(Math.random() * 200) + 80,
-        }));
-
-        setEvents(formattedEvents);
-      } else {
-        // Filter fallback events if API returns empty
-        const filtered = INITIAL_FALLBACK_EVENTS.filter((e) =>
-          e.location.toLowerCase().includes(cityToSearch.toLowerCase().split(',')[0].trim())
-        );
-        setEvents(filtered.length > 0 ? filtered : INITIAL_FALLBACK_EVENTS);
-      }
-
-      if (Array.isArray(data.sources)) {
-        setGroundingSources(data.sources);
-      }
-
-      setLastSearchedCity(cityToSearch);
-      tacticalAudio.playOrbCollectSound();
-    } catch (err) {
-      console.warn('Erro ao consultar Google Search Grounding. Mantendo lista padrão:', err);
-    } finally {
-      setIsLoading(false);
-    }
-  };
-
-  // Toggle Accept Challenge
   const handleToggleAccept = (challenge: CommunityChallenge) => {
     const nextAccepted = new Set(acceptedIds);
     const isNowAccepted = !nextAccepted.has(challenge.id);
@@ -224,17 +280,32 @@ export const CommunityChallengesFeed: React.FC<CommunityChallengesFeedProps> = (
     }
   };
 
-  // Filter local state based on category or search tab
-  const displayedEvents = events.filter((evt) => {
-    if (selectedCategory === 'aceitos') {
-      return acceptedIds.has(evt.id);
-    }
-    if (selectedCategory === 'todas') return true;
-    return (
-      evt.challengeType.toLowerCase().includes(selectedCategory.toLowerCase()) ||
-      evt.distances.toLowerCase().includes(selectedCategory.toLowerCase())
+  const displayedEvents = useMemo(() => {
+    const activeQuery = normalizeText(
+      locationQuery || (selectedCity === 'Todas as Cidades' ? '' : selectedCity.split(',')[0])
     );
-  });
+
+    return LOCAL_CHALLENGES_CATALOG.filter((evt) => {
+      if (selectedCategory === 'aceitos' && !acceptedIds.has(evt.id)) {
+        return false;
+      }
+      if (selectedCategory !== 'todas' && selectedCategory !== 'aceitos') {
+        const catNorm = normalizeText(selectedCategory);
+        const matchesCat =
+          normalizeText(evt.challengeType).includes(catNorm) ||
+          normalizeText(evt.distances).includes(catNorm);
+        if (!matchesCat) return false;
+      }
+
+      if (activeQuery) {
+        if (evt.cityKey === 'todas') return true;
+        const searchable = normalizeText(`${evt.title} ${evt.location} ${evt.cityKey} ${evt.organizer}`);
+        return searchable.includes(activeQuery);
+      }
+
+      return true;
+    });
+  }, [locationQuery, selectedCity, selectedCategory, acceptedIds]);
 
   return (
     <div className="space-y-6 font-sans">
@@ -246,70 +317,71 @@ export const CommunityChallengesFeed: React.FC<CommunityChallengesFeedProps> = (
             : 'bg-slate-900/90 border-cyan-500/40 shadow-[0_0_40px_rgba(6,182,212,0.15)] text-slate-100'
         }`}
       >
-        {/* Glow backdrop accent */}
         {!isLight && (
           <div className="absolute top-0 right-0 w-96 h-96 bg-cyan-500/10 rounded-full blur-3xl pointer-events-none" />
         )}
 
         <div className="relative z-10 flex flex-col md:flex-row items-start md:items-center justify-between gap-6">
           <div className="space-y-2 max-w-2xl">
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
               <span
                 className={`text-[10px] font-mono px-3 py-1 rounded-full uppercase font-bold flex items-center gap-1.5 border ${
                   isLight
-                    ? 'bg-orange-100 text-orange-800 border-orange-200'
-                    : 'bg-cyan-950 text-cyan-300 border-cyan-500/40 shadow-[0_0_10px_rgba(6,182,212,0.3)]'
+                    ? 'bg-emerald-100 text-emerald-800 border-emerald-200'
+                    : 'bg-emerald-950 text-emerald-300 border-emerald-500/40'
                 }`}
               >
-                <Sparkles className="w-3.5 h-3.5 text-cyan-400 animate-pulse" />
-                RADAR GOOGLE SEARCH GROUNDING
+                <ShieldCheck className="w-3.5 h-3.5" />
+                CATÁLOGO CURADO · 100% GRATUITO
               </span>
               <span
                 className={`text-[10px] font-mono px-2.5 py-1 rounded-md font-bold uppercase ${
                   isLight ? 'bg-slate-200 text-slate-700' : 'bg-slate-800 text-slate-300 border border-slate-700'
                 }`}
               >
-                COMUNIDADE RUNLEVEL
+                COMUNIDADE RUN360X
               </span>
             </div>
 
             <h2 className="text-2xl sm:text-3xl font-black uppercase tracking-wide flex items-center gap-2">
-              Feed de Desafios & Corridas Locais
+              Desafios & Circuitos de Corrida
             </h2>
 
             <p className={`text-xs sm:text-sm leading-relaxed ${isLight ? 'text-slate-600' : 'text-slate-300'}`}>
-              Pesquise eventos de corrida reais em tempo real em qualquer cidade do Brasil. Aceite desafios comunitários, receba bônus de XP e conecte-se com a elite do asfalto.
+              Filtre provas clássicas e desafios semanais nas principais cidades do Brasil sem custo de API. Aceite metas, salve localmente no aparelho e acumule XP.
             </p>
           </div>
 
-          {/* Quick Stats Pill */}
+          {/* Quick Stats */}
           <div
             className={`p-4 rounded-2xl border flex items-center gap-4 shrink-0 ${
               isLight ? 'bg-white border-slate-200 shadow-sm' : 'bg-slate-950/80 border-slate-800'
             }`}
           >
             <div className="text-center px-2">
-              <span className="text-[10px] font-mono uppercase text-slate-400 block">Eventos no Radar</span>
-              <span className="text-xl font-black font-mono text-cyan-400">{events.length}</span>
+              <span className="text-[10px] font-mono uppercase text-slate-400 block">No Catálogo</span>
+              <span className="text-xl font-black font-mono text-cyan-400">{displayedEvents.length}</span>
             </div>
             <div className="h-8 w-px bg-slate-800" />
             <div className="text-center px-2">
-              <span className="text-[10px] font-mono uppercase text-slate-400 block">Aceitos por Você</span>
+              <span className="text-[10px] font-mono uppercase text-slate-400 block">Aceitos</span>
               <span className="text-xl font-black font-mono text-emerald-400">{acceptedIds.size}</span>
             </div>
           </div>
         </div>
 
-        {/* Live Search Bar */}
+        {/* Instant Local Filter Input */}
         <div className="mt-6 pt-6 border-t border-slate-200 dark:border-slate-800 flex flex-col sm:flex-row gap-3">
           <div className="relative flex-1">
-            <MapPin className="absolute left-3.5 top-1/2 -translate-y-1/2 w-4 h-4 text-cyan-400" />
+            <Search className="absolute left-3.5 top-1/2 -translate-y-1/2 w-4 h-4 text-cyan-400" />
             <input
               type="text"
               value={locationQuery}
-              onChange={(e) => setLocationQuery(e.target.value)}
-              onKeyDown={(e) => e.key === 'Enter' && handleSearchEvents()}
-              placeholder="Digite a cidade ou estado (ex: São Paulo, Rio de Janeiro, Curitiba, Recife...)"
+              onChange={(e) => {
+                setLocationQuery(e.target.value);
+                if (e.target.value) setSelectedCity('Todas as Cidades');
+              }}
+              placeholder="Filtrar por cidade, parque ou nome do circuito (ex: São Paulo, Rio, Barigui, Trail...)"
               className={`w-full pl-10 pr-4 py-3 rounded-2xl text-xs sm:text-sm font-mono border transition outline-none ${
                 isLight
                   ? 'bg-white border-slate-300 text-slate-900 focus:border-orange-500 focus:ring-2 focus:ring-orange-200'
@@ -317,48 +389,42 @@ export const CommunityChallengesFeed: React.FC<CommunityChallengesFeedProps> = (
               }`}
             />
           </div>
-
-          <button
-            onClick={() => handleSearchEvents()}
-            disabled={isLoading}
-            className={`px-6 py-3 rounded-2xl text-xs sm:text-sm font-mono font-bold uppercase tracking-wider flex items-center justify-center gap-2 cursor-pointer transition shrink-0 ${
-              isLight
-                ? 'bg-orange-500 hover:bg-orange-600 text-white shadow-md'
-                : 'bg-gradient-to-r from-cyan-500 to-teal-500 hover:from-cyan-400 hover:to-teal-400 text-slate-950 font-black shadow-[0_0_20px_rgba(6,182,212,0.4)]'
-            }`}
-          >
-            {isLoading ? (
-              <>
-                <RefreshCw className="w-4 h-4 animate-spin text-slate-950" />
-                <span>Buscando no Google...</span>
-              </>
-            ) : (
-              <>
-                <Search className="w-4 h-4" />
-                <span>Buscar Eventos</span>
-              </>
-            )}
-          </button>
+          {(locationQuery || selectedCity !== 'Todas as Cidades') && (
+            <button
+              onClick={() => {
+                setLocationQuery('');
+                setSelectedCity('Todas as Cidades');
+              }}
+              className={`px-5 py-3 rounded-2xl text-xs font-mono font-bold uppercase cursor-pointer transition shrink-0 ${
+                isLight
+                  ? 'bg-slate-200 hover:bg-slate-300 text-slate-800'
+                  : 'bg-slate-800 hover:bg-slate-700 text-slate-200'
+              }`}
+            >
+              Limpar Filtro
+            </button>
+          )}
         </div>
 
         {/* Preset Cities Chips */}
         <div className="mt-3 flex flex-wrap items-center gap-2 text-[11px] font-mono">
-          <span className={`text-slate-400 font-bold flex items-center gap-1 ${isLight ? 'text-slate-500' : ''}`}>
-            <Radio className="w-3 h-3 text-cyan-400 animate-pulse" /> Cidades Populares:
+          <span className={`font-bold flex items-center gap-1 ${isLight ? 'text-slate-500' : 'text-slate-400'}`}>
+            <Radio className="w-3 h-3 text-cyan-400" /> Cidades:
           </span>
-          {['São Paulo, SP', 'Rio de Janeiro, RJ', 'Curitiba, PR', 'Belo Horizonte, MG', 'Brasília, DF', 'Porto Alegre, RS', 'Florianópolis, SC'].map(
-            (city) => (
+          {POPULAR_CITIES.map((city) => {
+            const isActive = selectedCity === city && !locationQuery;
+            return (
               <button
                 key={city}
                 onClick={() => {
-                  setLocationQuery(city);
-                  handleSearchEvents(city);
+                  setLocationQuery('');
+                  setSelectedCity(city);
                 }}
                 className={`px-2.5 py-1 rounded-lg border transition cursor-pointer ${
-                  lastSearchedCity === city
+                  isActive
                     ? isLight
                       ? 'bg-orange-500 text-white border-orange-500'
-                      : 'bg-cyan-950 text-cyan-300 border-cyan-500/60 shadow-[0_0_8px_rgba(6,182,212,0.3)]'
+                      : 'bg-cyan-950 text-cyan-300 border-cyan-500/60'
                     : isLight
                     ? 'bg-white text-slate-700 border-slate-200 hover:bg-slate-100'
                     : 'bg-slate-950/70 text-slate-400 border-slate-800 hover:text-white hover:border-slate-700'
@@ -366,8 +432,8 @@ export const CommunityChallengesFeed: React.FC<CommunityChallengesFeedProps> = (
               >
                 {city.split(',')[0]}
               </button>
-            )
-          )}
+            );
+          })}
         </div>
       </div>
 
@@ -406,63 +472,41 @@ export const CommunityChallengesFeed: React.FC<CommunityChallengesFeedProps> = (
           ))}
         </div>
 
-        {/* Search Results Summary */}
         <span className="text-xs font-mono text-slate-400">
-          Exibindo <strong>{displayedEvents.length}</strong> desafios para {lastSearchedCity}
+          Exibindo <strong>{displayedEvents.length}</strong> desafios
         </span>
       </div>
 
-      {/* Grounding Sources Info (Google Search Verification) */}
-      {groundingSources.length > 0 && (
-        <div className={`p-4 rounded-2xl border text-xs font-mono space-y-2 ${
-          isLight ? 'bg-cyan-50 border-cyan-200 text-cyan-900' : 'bg-slate-950 border-cyan-500/30 text-cyan-300'
-        }`}>
-          <div className="flex items-center gap-2 font-bold text-cyan-400">
-            <Globe className="w-4 h-4 animate-spin-slow" />
-            <span>Fontes Oficiais Verificadas no Google Search:</span>
-          </div>
-          <div className="flex flex-wrap items-center gap-3 pt-1">
-            {groundingSources.slice(0, 4).map((src, idx) => (
-              <a
-                key={idx}
-                href={src.uri}
-                target="_blank"
-                rel="noreferrer"
-                className="hover:underline flex items-center gap-1 text-[11px] text-cyan-400 hover:text-cyan-200"
-              >
-                <ExternalLink className="w-3 h-3" />
-                <span>{src.title.length > 40 ? src.title.substring(0, 38) + '...' : src.title}</span>
-              </a>
-            ))}
-          </div>
-        </div>
-      )}
-
       {/* Empty State */}
       {displayedEvents.length === 0 && (
-        <div className={`p-12 text-center rounded-3xl border space-y-3 ${
-          isLight ? 'bg-white border-slate-200 text-slate-600' : 'bg-slate-900 border-slate-800 text-slate-400'
-        }`}>
+        <div
+          className={`p-12 text-center rounded-3xl border space-y-3 ${
+            isLight ? 'bg-white border-slate-200 text-slate-600' : 'bg-slate-900 border-slate-800 text-slate-400'
+          }`}
+        >
           <Search className="w-12 h-12 mx-auto text-slate-500 opacity-50" />
-          <h3 className="text-lg font-bold text-slate-200">Nenhum evento encontrado para este filtro</h3>
+          <h3 className={`text-lg font-bold ${isLight ? 'text-slate-800' : 'text-slate-200'}`}>
+            Nenhum desafio encontrado para este filtro
+          </h3>
           <p className="text-xs max-w-md mx-auto">
             {selectedCategory === 'aceitos'
-              ? 'Você ainda não aceitou nenhum desafio comunitário. Clique em "ACEITAR DESAFIO" nos cards abaixo para incluí-los.'
-              : 'Tente alterar a cidade pesquisada ou redefinir a categoria para visualizar todas as corridas locais.'}
+              ? 'Você ainda não aceitou nenhum desafio. Clique em "ACEITAR DESAFIO" nos cards para acompanhar suas metas.'
+              : 'Limpe o filtro de cidade ou categoria para visualizar todo o catálogo gratuito.'}
           </p>
           <button
             onClick={() => {
               setSelectedCategory('todas');
-              handleSearchEvents('São Paulo, SP');
+              setLocationQuery('');
+              setSelectedCity('Todas as Cidades');
             }}
             className="px-4 py-2 bg-cyan-500 text-slate-950 font-bold font-mono text-xs rounded-xl hover:bg-cyan-400 transition cursor-pointer"
           >
-            Resetar Filtro & Buscar em SP
+            Mostrar Todos os Desafios
           </button>
         </div>
       )}
 
-      {/* Dark Neon Grid of Event Cards */}
+      {/* Grid of Event Cards */}
       <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
         {displayedEvents.map((event) => {
           const isAccepted = acceptedIds.has(event.id);
@@ -480,17 +524,15 @@ export const CommunityChallengesFeed: React.FC<CommunityChallengesFeedProps> = (
                   : 'bg-slate-900/90 hover:bg-slate-900 border-slate-800 hover:border-cyan-500/60 shadow-md hover:shadow-[0_0_30px_rgba(6,182,212,0.2)]'
               }`}
             >
-              {/* Acceptance Glowing Badge */}
               {isAccepted && (
-                <div className="absolute top-4 right-4 px-3 py-1 bg-emerald-500 text-slate-950 font-mono font-black text-[10px] rounded-full uppercase tracking-wider flex items-center gap-1 shadow-[0_0_12px_rgba(16,185,129,0.6)] animate-pulse">
+                <div className="absolute top-4 right-4 px-3 py-1 bg-emerald-500 text-slate-950 font-mono font-black text-[10px] rounded-full uppercase tracking-wider flex items-center gap-1 shadow-[0_0_12px_rgba(16,185,129,0.6)]">
                   <CheckCircle2 className="w-3.5 h-3.5" />
-                  DESAFIO ACEITO
+                  ACEITO
                 </div>
               )}
 
               <div>
-                {/* Header: Type & Organizer */}
-                <div className="flex items-center justify-between gap-2 mb-3 pr-24">
+                <div className="flex items-center justify-between gap-2 mb-3 pr-20">
                   <span
                     className={`text-[10px] font-mono font-bold px-2.5 py-1 rounded-lg border uppercase ${
                       event.challengeType.includes('Maratona')
@@ -510,32 +552,33 @@ export const CommunityChallengesFeed: React.FC<CommunityChallengesFeedProps> = (
                   </span>
                 </div>
 
-                {/* Event Title */}
                 <h3
-                  className={`text-lg font-black uppercase tracking-tight mb-2 group-hover:text-cyan-300 transition line-clamp-2 ${
+                  className={`text-lg font-black uppercase tracking-tight mb-2 group-hover:text-cyan-400 transition line-clamp-2 ${
                     isLight ? 'text-slate-900' : 'text-white'
                   }`}
                 >
                   {event.title}
                 </h3>
 
-                {/* Description */}
                 <p className={`text-xs leading-relaxed mb-4 line-clamp-3 ${isLight ? 'text-slate-600' : 'text-slate-300'}`}>
                   {event.description}
                 </p>
 
-                {/* Details Meta Table */}
                 <div className="space-y-2 mb-5 font-mono text-xs">
-                  <div className={`p-2.5 rounded-xl border flex items-center gap-2.5 ${
-                    isLight ? 'bg-slate-50 border-slate-200 text-slate-700' : 'bg-slate-950/80 border-slate-800 text-slate-300'
-                  }`}>
+                  <div
+                    className={`p-2.5 rounded-xl border flex items-center gap-2.5 ${
+                      isLight ? 'bg-slate-50 border-slate-200 text-slate-700' : 'bg-slate-950/80 border-slate-800 text-slate-300'
+                    }`}
+                  >
                     <Calendar className="w-4 h-4 text-cyan-400 shrink-0" />
                     <span>{event.date}</span>
                   </div>
 
-                  <div className={`p-2.5 rounded-xl border flex items-center gap-2.5 ${
-                    isLight ? 'bg-slate-50 border-slate-200 text-slate-700' : 'bg-slate-950/80 border-slate-800 text-slate-300'
-                  }`}>
+                  <div
+                    className={`p-2.5 rounded-xl border flex items-center gap-2.5 ${
+                      isLight ? 'bg-slate-50 border-slate-200 text-slate-700' : 'bg-slate-950/80 border-slate-800 text-slate-300'
+                    }`}
+                  >
                     <MapPin className="w-4 h-4 text-rose-400 shrink-0" />
                     <span className="truncate">{event.location}</span>
                   </div>
@@ -543,7 +586,9 @@ export const CommunityChallengesFeed: React.FC<CommunityChallengesFeedProps> = (
                   <div className="flex items-center justify-between gap-2 pt-1">
                     <div className="flex items-center gap-1.5 text-slate-400 text-[11px]">
                       <Users className="w-3.5 h-3.5 text-cyan-400" />
-                      <span><strong>{event.participantsCount + (isAccepted ? 1 : 0)}</strong> atletas aceitaram</span>
+                      <span>
+                        <strong>{event.participantsCount + (isAccepted ? 1 : 0)}</strong> atletas
+                      </span>
                     </div>
 
                     <div className="flex items-center gap-1 text-amber-400 font-bold text-[11px]">
@@ -553,7 +598,6 @@ export const CommunityChallengesFeed: React.FC<CommunityChallengesFeedProps> = (
                   </div>
                 </div>
 
-                {/* Distances Chips */}
                 <div className="mb-5 flex flex-wrap items-center gap-1.5">
                   <span className="text-[10px] font-mono text-slate-400 mr-1">Distâncias:</span>
                   {event.distances.split(',').map((dist, i) => (
@@ -571,7 +615,6 @@ export const CommunityChallengesFeed: React.FC<CommunityChallengesFeedProps> = (
                 </div>
               </div>
 
-              {/* Action Buttons Footer */}
               <div className="space-y-2 pt-3 border-t border-slate-200 dark:border-slate-800">
                 <button
                   onClick={() => handleToggleAccept(event)}
@@ -586,7 +629,7 @@ export const CommunityChallengesFeed: React.FC<CommunityChallengesFeedProps> = (
                   {isAccepted ? (
                     <>
                       <CheckCircle2 className="w-4 h-4 fill-current text-slate-950" />
-                      <span>ACEITO • VER MINHAS MISSÕES</span>
+                      <span>DESAFIO ACEITO</span>
                     </>
                   ) : (
                     <>
@@ -596,7 +639,6 @@ export const CommunityChallengesFeed: React.FC<CommunityChallengesFeedProps> = (
                   )}
                 </button>
 
-                {/* Grounding Source Page Link */}
                 {event.searchUrl && event.searchUrl !== '#' && (
                   <a
                     href={event.searchUrl}
@@ -608,7 +650,7 @@ export const CommunityChallengesFeed: React.FC<CommunityChallengesFeedProps> = (
                         : 'bg-slate-950/60 hover:bg-slate-800 border-slate-800 text-slate-300 hover:text-white'
                     }`}
                   >
-                    <span>Página Oficial & Inscrições</span>
+                    <span>Site Oficial do Circuito</span>
                     <ExternalLink className="w-3 h-3 text-cyan-400" />
                   </a>
                 )}

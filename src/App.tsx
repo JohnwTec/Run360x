@@ -1,14 +1,13 @@
-import React, { useState, useEffect, useRef } from 'react';
-import { Key, MapPin, Zap, Shield, Play, User, Flame, Compass, Award, Sun, Moon, Bot, Sparkles, Activity, Trophy, Radio, Dumbbell, Watch, Bluetooth, Smartphone, Volume2, VolumeX, BellRing, CloudRain, Share2, Crown, Users, BarChart3, Camera, LayoutGrid, X, Swords, Box, Map as MapIcon, Columns2 } from 'lucide-react';
-import { User as FirebaseUser } from 'firebase/auth';
+import React, { useState, useEffect, useRef, useCallback } from 'react';
+import { MapPin, Zap, Shield, Play, User, Flame, Compass, Award, Sun, Moon, Bot, Sparkles, Activity, Trophy, Radio, Dumbbell, Watch, Bluetooth, Smartphone, Volume2, VolumeX, BellRing, CloudRain, Share2, Crown, Users, BarChart3, Camera, LayoutGrid, X, Swords, Box, Map as MapIcon, Columns2 } from 'lucide-react';
 import { TrainingLevel, PathPoint, XPOrb, CombatZone, WorkoutStats, UserProfile, LatLng, WorkoutOption, WeatherData, AthleteGender, RunVenueType, LevelUpEvent } from './types';
 import { TRAINING_LEVELS } from './data/trainingPrograms';
 import { getRunVenueConfig } from './data/runVenues';
-import { KeySetupModal } from './components/KeySetupModal';
 import { TacticalMap } from './components/TacticalMap';
 import { ThreeDRunningArena } from './components/ThreeDRunningArena';
 import { PreRunSetupPanel } from './components/PreRunSetupPanel';
 import { WorkoutHUD } from './components/WorkoutHUD';
+import { CoachTipTriggerEvent } from './components/CoachTipCard';
 import { DebriefingView } from './components/DebriefingView';
 import { LevelSelector } from './components/LevelSelector';
 import { ProfileStats } from './components/ProfileStats';
@@ -34,7 +33,6 @@ import { PerformanceAnalyticsDashboard } from './components/PerformanceAnalytics
 import { DuelModeView } from './components/DuelModeView';
 import { useDeviceMode } from './utils/deviceMode';
 import { useCommunityTeams } from './utils/teamsStore';
-import { initAuth, signInWithGoogle } from './firebase';
 import { fetchLiveWeather } from './utils/weather';
 import {
   generateNearbyOrbs,
@@ -45,14 +43,31 @@ import {
 } from './utils/geo';
 import { AudioCoachSnapshot, tacticalAudio } from './utils/audio';
 
-const API_KEY = process.env.GOOGLE_MAPS_PLATFORM_KEY || '';
-const HAS_VALID_KEY = Boolean(API_KEY) && API_KEY !== 'YOUR_API_KEY';
-
 // Auto-Pause Geolocation Velocity Thresholds
 const AUTO_PAUSE_THRESHOLD_SECONDS = 30;
 const STATIONARY_VELOCITY_MS = 0.5; // < 0.5 m/s (~1.8 km/h) treated as stationary
 const AUTO_RESUME_VELOCITY_MS = 1.1; // >= 1.1 m/s (~4.0 km/h) auto-resumes workout
 const AUTO_PAUSE_STORAGE_KEY = 'run360x_auto_pause_enabled';
+const NIGHT_START_HOUR = 18; // 18:00 — início do período noturno
+const NIGHT_END_HOUR = 6;    // 06:00 — fim do período noturno
+
+type DayPeriod = 'day' | 'night';
+
+/**
+ * Detecta se o horário local atual corresponde ao período noturno (18:00–05:59).
+ */
+function isNightTimeHour(date: Date = new Date()): boolean {
+  const hour = date.getHours();
+  return hour >= NIGHT_START_HOUR || hour < NIGHT_END_HOUR;
+}
+
+/**
+ * Determina o tema ideal com base na hora do dia:
+ * retorna 'dark' durante a noite para otimizar o contraste do mapa tático e do HUD em treinos noturnos.
+ */
+function detectThemeForTimeOfDay(date: Date = new Date()): 'dark' | 'light' {
+  return isNightTimeHour(date) ? 'dark' : 'light';
+}
 
 export default function App() {
   const [activeTab, setActiveTab] = useState<'levels' | 'workout' | 'duel' | 'coach' | 'profile' | 'shoes' | 'records' | 'skills' | 'cross' | 'rankings' | 'community' | 'analytics'>('levels');
@@ -65,8 +80,64 @@ export default function App() {
     viewportWidth,
   } = useDeviceMode();
   const [showMobileMoreSheet, setShowMobileMoreSheet] = useState<boolean>(false);
-  const [showKeyModal, setShowKeyModal] = useState(false);
-  const [theme, setTheme] = useState<'dark' | 'light'>('dark');
+  const [theme, setTheme] = useState<'dark' | 'light'>(() => detectThemeForTimeOfDay());
+  const [isNightAutoTheme, setIsNightAutoTheme] = useState<boolean>(() => isNightTimeHour());
+  const manualThemeOverridePeriodRef = useRef<DayPeriod | null>(null);
+  const lastObservedDayPeriodRef = useRef<DayPeriod>(isNightTimeHour() ? 'night' : 'day');
+
+  // Função que detecta a hora do dia e alterna automaticamente para 'dark' durante a noite
+  const syncThemeWithTimeOfDay = useCallback((now: Date = new Date()) => {
+    const nightNow = isNightTimeHour(now);
+    const currentPeriod: DayPeriod = nightNow ? 'night' : 'day';
+    const periodChanged = lastObservedDayPeriodRef.current !== currentPeriod;
+    lastObservedDayPeriodRef.current = currentPeriod;
+
+    // Ao entrar em um novo período (ex.: anoitecer às 18h), limpa eventual troca manual anterior
+    if (periodChanged) {
+      manualThemeOverridePeriodRef.current = null;
+    }
+
+    if (manualThemeOverridePeriodRef.current === currentPeriod) {
+      setIsNightAutoTheme(false);
+      return;
+    }
+
+    const recommendedTheme = detectThemeForTimeOfDay(now);
+    setTheme((prev) => (prev === recommendedTheme ? prev : recommendedTheme));
+    setIsNightAutoTheme(nightNow);
+  }, []);
+
+  const handleToggleTheme = useCallback(() => {
+    const currentPeriod: DayPeriod = isNightTimeHour() ? 'night' : 'day';
+    manualThemeOverridePeriodRef.current = currentPeriod;
+    setIsNightAutoTheme(false);
+    setTheme((prev) => (prev === 'dark' ? 'light' : 'dark'));
+  }, []);
+
+  // Monitora continuamente a hora do dia (a cada minuto e ao retornar à aba)
+  useEffect(() => {
+    syncThemeWithTimeOfDay();
+    const intervalId = window.setInterval(() => {
+      syncThemeWithTimeOfDay();
+    }, 60_000);
+
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === 'visible') {
+        syncThemeWithTimeOfDay();
+      }
+    };
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+
+    return () => {
+      window.clearInterval(intervalId);
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+    };
+  }, [syncThemeWithTimeOfDay]);
+
+  // Mantém a classe `.dark` no documento sincronizada com o tema ativo
+  useEffect(() => {
+    document.documentElement.classList.toggle('dark', theme === 'dark');
+  }, [theme]);
   const [showOnboardingModal, setShowOnboardingModal] = useState<boolean>(false);
   const [showCooperModal, setShowCooperModal] = useState<boolean>(false);
   const [showSafetyModal, setShowSafetyModal] = useState<boolean>(false);
@@ -80,7 +151,6 @@ export default function App() {
   const [showSocialShareModal, setShowSocialShareModal] = useState<boolean>(false);
   const [pushStatus, setPushStatus] = useState<LocalPushStatusSummary | null>(null);
   const [audioCoachSnap, setAudioCoachSnap] = useState<AudioCoachSnapshot>(() => tacticalAudio.getSnapshot());
-  const [firebaseUser, setFirebaseUser] = useState<FirebaseUser | null>(null);
   const [communityWorkoutToShare, setCommunityWorkoutToShare] = useState<WorkoutStats | null>(null);
   const [autoOpenCommunityCamera, setAutoOpenCommunityCamera] = useState<boolean>(false);
   const [autoOpenCreateTeam, setAutoOpenCreateTeam] = useState<boolean>(false);
@@ -111,17 +181,8 @@ export default function App() {
     },
   });
 
-  // Shared live Teams & Team Ranking store synced across Community and Rankings
-  const communityTeams = useCommunityTeams(firebaseUser, userProfile);
-
-  // Subscribe to Firebase Auth state for interconnected Community sync
-  useEffect(() => {
-    const unsubscribe = initAuth(
-      (user) => setFirebaseUser(user),
-      () => setFirebaseUser(null)
-    );
-    return () => unsubscribe();
-  }, []);
+  // Shared zero-cost local Teams & Team Ranking store synced across Community and Rankings
+  const communityTeams = useCommunityTeams(userProfile);
 
   // Load saved profile on mount
   useEffect(() => {
@@ -222,6 +283,7 @@ export default function App() {
   // Post-Workout Debriefing & Level Up State
   const [completedStats, setCompletedStats] = useState<WorkoutStats | null>(null);
   const [levelUpEvent, setLevelUpEvent] = useState<LevelUpEvent | null>(null);
+  const [lastCoachMilestoneEvent, setLastCoachMilestoneEvent] = useState<CoachTipTriggerEvent | null>(null);
 
   // Audio Coach Session Tracking Refs (prevent duplicate voice triggers inside 1s loop)
   const lastMilestoneStepRef = useRef<number>(0);
@@ -1038,8 +1100,9 @@ export default function App() {
     const newXp = previousXp + finalXp;
     const newLevel = Math.floor(newXp / 1000) + 1;
 
+    const didLevelUp = newLevel > previousLevel;
     setLevelUpEvent(
-      newLevel > previousLevel
+      didLevelUp
         ? {
             previousLevel,
             newLevel,
@@ -1048,6 +1111,22 @@ export default function App() {
             xpGained: finalXp,
           }
         : null
+    );
+    setLastCoachMilestoneEvent(
+      didLevelUp
+        ? {
+            id: `post-levelup-${newLevel}-${finishedAtMs}`,
+            kind: 'level_up',
+            headline: `Level Up Alcançado · Nível ${newLevel}`,
+            subline: `+${finalXp} XP na última missão (${stats.workoutTitle})`,
+            newLevel,
+          }
+        : {
+            id: `post-mission-${finishedAtMs}`,
+            kind: 'mission_complete',
+            headline: `Missão Concluída · ${stats.workoutTitle}`,
+            subline: `${(stats.totalDistanceMeters / 1000).toFixed(2)} km finalizados`,
+          }
     );
     setCompletedStats(stats);
 
@@ -1107,19 +1186,6 @@ export default function App() {
           }}
           isAnalyticsActive={activeTab === 'analytics'}
           theme={theme}
-        />
-      )}
-
-      {/* Key Setup / Integration Modal */}
-      {showKeyModal && (
-        <KeySetupModal
-          apiKey={API_KEY}
-          hasValidKey={HAS_VALID_KEY}
-          onClose={() => setShowKeyModal(false)}
-          onUseSimulationMode={() => {
-            setIsSimulating(true);
-            setShowKeyModal(false);
-          }}
         />
       )}
 
@@ -1195,8 +1261,13 @@ export default function App() {
 
                 <button
                   type="button"
-                  onClick={() => setTheme(theme === 'dark' ? 'light' : 'dark')}
+                  onClick={handleToggleTheme}
                   aria-label="Alternar tema"
+                  title={
+                    isNightAutoTheme
+                      ? 'Modo noturno automático ativo (18h–06h) — toque para alternar manualmente'
+                      : 'Alternar tema claro/escuro'
+                  }
                   className={`min-h-[38px] min-w-[38px] rounded-xl border flex items-center justify-center cursor-pointer ${
                     isLight ? 'bg-slate-100 border-slate-200 text-slate-700' : 'bg-slate-800 border-slate-700 text-amber-400'
                   }`}
@@ -1340,27 +1411,20 @@ export default function App() {
                   </button>
 
                   <button
-                    onClick={() => setTheme(theme === 'dark' ? 'light' : 'dark')}
+                    type="button"
+                    onClick={handleToggleTheme}
                     className={`p-2 rounded-xl border font-mono text-xs font-bold flex items-center gap-1.5 transition cursor-pointer ${
                       isLight
                         ? 'bg-slate-200 hover:bg-slate-300 border-slate-300 text-slate-800'
                         : 'bg-slate-800 hover:bg-slate-700 border-slate-700 text-amber-400'
                     }`}
-                    title="Alternar Tema"
+                    title={
+                      isNightAutoTheme
+                        ? 'Modo noturno automático ativo (18h–06h) — clique para alternar manualmente'
+                        : 'Alternar Tema'
+                    }
                   >
                     {isLight ? <Moon className="w-4 h-4 text-slate-800" /> : <Sun className="w-4 h-4 text-amber-400" />}
-                  </button>
-
-                  <button
-                    onClick={() => setShowKeyModal(true)}
-                    className={`hidden xl:flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl text-xs font-mono border transition cursor-pointer whitespace-nowrap ${
-                      HAS_VALID_KEY
-                        ? 'bg-emerald-950/60 border-emerald-500/40 text-emerald-300 hover:bg-emerald-900/60'
-                        : isLight ? 'bg-orange-100 border-orange-200 text-orange-700' : 'bg-cyan-950/60 border-cyan-500/40 text-cyan-300'
-                    }`}
-                  >
-                    <Key className="w-3.5 h-3.5" />
-                    <span>{HAS_VALID_KEY ? 'MAPS' : 'CHAVE'}</span>
                   </button>
                 </div>
               </div>
@@ -1507,7 +1571,7 @@ export default function App() {
                     }`}
                   >
                     <Smartphone className="w-3.5 h-3.5" />
-                    <span>Instalar App PWA</span>
+                    <span>Instalar Apps & Watch</span>
                   </button>
                 </div>
               </aside>
@@ -1635,8 +1699,6 @@ export default function App() {
                       </div>
                       <div className="h-full min-h-[260px]">
                         <TacticalMap
-                          apiKey={API_KEY}
-                          hasValidKey={HAS_VALID_KEY}
                           userPosition={userPosition}
                           userHeading={userHeading}
                           path={path}
@@ -1671,8 +1733,6 @@ export default function App() {
                   ) : (
                     <div className={isSmartphone ? 'h-[360px] w-full' : 'h-[480px] sm:h-[540px] w-full'}>
                       <TacticalMap
-                        apiKey={API_KEY}
-                        hasValidKey={HAS_VALID_KEY}
                         userPosition={userPosition}
                         userHeading={userHeading}
                         path={path}
@@ -1783,6 +1843,10 @@ export default function App() {
                       onChangeIncline={setTreadmillIncline}
                       athleteAge={userProfile.age || 28}
                       onUpdateAthleteAge={handleUpdateAge}
+                      userLevel={userProfile.level}
+                      userBaseXp={userProfile.xp}
+                      recentMilestoneEvent={lastCoachMilestoneEvent}
+                      onOpenCrossTraining={() => setActiveTab('cross')}
                     />
                   )}
                 </div>
@@ -1802,15 +1866,9 @@ export default function App() {
             {activeTab === 'duel' && (
               <DuelModeView
                 userProfile={userProfile}
-                firebaseUser={firebaseUser}
                 userPosition={userPosition}
-                apiKey={API_KEY}
-                hasValidKey={HAS_VALID_KEY}
                 theme={theme}
                 isSmartphone={isSmartphone}
-                onSignInWithGoogle={async () => {
-                  await signInWithGoogle();
-                }}
                 onDuelFinished={(xpEarned, distMeters) => {
                   setUserProfile((prev) => {
                     const updated: UserProfile = {
@@ -1847,7 +1905,6 @@ export default function App() {
             {activeTab === 'community' && (
               <CommunityView
                 userProfile={userProfile}
-                firebaseUser={firebaseUser}
                 teamsStore={communityTeams}
                 initialWorkoutToShare={communityWorkoutToShare}
                 autoOpenCamera={autoOpenCommunityCamera}
@@ -2009,7 +2066,7 @@ export default function App() {
                         { label: 'Push Chuva', icon: <BellRing className="w-4 h-4" />, action: () => setShowPushModal(true) },
                         { label: 'Cooper', icon: <Activity className="w-4 h-4" />, action: () => setShowCooperModal(true) },
                         { label: 'SOS / Live', icon: <Radio className="w-4 h-4" />, action: () => setShowSafetyModal(true) },
-                        { label: 'Instalar PWA', icon: <Smartphone className="w-4 h-4" />, action: () => setShowPWAModal(true) },
+                        { label: 'Instalar Apps', icon: <Smartphone className="w-4 h-4" />, action: () => setShowPWAModal(true) },
                       ].map((item) => (
                         <button
                           key={item.label}

@@ -119,8 +119,8 @@ export const LevelSelector: React.FC<LevelSelectorProps> = ({
           >
             <Users className="w-4 h-4 text-cyan-400" />
             <span>DESAFIOS DA COMUNIDADE (EVENTOS LOCAIS)</span>
-            <span className="px-1.5 py-0.5 rounded text-[9px] font-black bg-cyan-950 text-cyan-300 border border-cyan-500/40 animate-pulse">
-              SEARCH GROUNDING
+            <span className="px-1.5 py-0.5 rounded text-[9px] font-black bg-cyan-950 text-cyan-300 border border-cyan-500/40">
+              CATÁLOGO LOCAL
             </span>
           </button>
         </div>

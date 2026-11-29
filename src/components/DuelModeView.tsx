@@ -4,10 +4,6 @@ import {
   Play,
   Pause,
   Flag,
-  Copy,
-  Check,
-  Users,
-  Radio,
   Compass,
   Trophy,
   Zap,
@@ -16,14 +12,10 @@ import {
   RotateCcw,
   ChevronLeft,
   ChevronRight,
-  LogIn,
   Timer,
   Navigation,
   Sparkles,
-  Plus,
-  Trash2,
 } from 'lucide-react';
-import type { User as FirebaseUser } from 'firebase/auth';
 import {
   DuelLapRecord,
   DuelMapOpponent,
@@ -44,29 +36,16 @@ import {
   simulateNextPosition,
 } from '../utils/geo';
 import {
-  createOnlineDuelRoom,
-  deleteOnlineDuelRoom,
-  findDuelByRoomCode,
   formatLapDelta,
   formatLapTime,
   formatSeparationMeters,
-  joinOnlineDuelRoom,
-  recordOnlineLap,
-  subscribeDuelLaps,
-  subscribeDuelSession,
-  subscribeOpenDuels,
-  syncRunnerTelemetry,
 } from '../utils/duelStore';
 
 interface DuelModeViewProps {
   userProfile: UserProfile;
-  firebaseUser: FirebaseUser | null;
   userPosition: LatLng;
-  apiKey: string;
-  hasValidKey: boolean;
   theme: 'dark' | 'light';
   isSmartphone?: boolean;
-  onSignInWithGoogle: () => Promise<void>;
   onDuelFinished?: (xpEarned: number, distanceMeters: number) => void;
 }
 
@@ -115,38 +94,27 @@ const MAX_OPPONENT_TRAIL = 60;
 
 export const DuelModeView: React.FC<DuelModeViewProps> = ({
   userProfile,
-  firebaseUser,
   userPosition,
-  apiKey,
-  hasValidKey,
   theme,
   isSmartphone = false,
-  onSignInWithGoogle,
   onDuelFinished,
 }) => {
   const isLight = theme === 'light';
 
-  // Lobby Configuration
-  const [lobbyMode, setLobbyMode] = useState<DuelModeKind>('local');
+  // Lobby Configuration (100% Free Local 1v1)
   const [selectedMissionId, setSelectedMissionId] = useState<TrainingLevelId>('nivel-2');
   const [lapDistanceMeters, setLapDistanceMeters] = useState<number>(500);
   const [selectedRivalId, setSelectedRivalId] = useState<string>(LOCAL_RIVAL_PRESETS[0].id);
-  const [joinCodeInput, setJoinCodeInput] = useState<string>('');
-  const [lobbyError, setLobbyError] = useState<string | null>(null);
-  const [isSubmittingLobby, setIsSubmittingLobby] = useState<boolean>(false);
-  const [openRooms, setOpenRooms] = useState<DuelSession[]>([]);
 
   // Active Duel Session State
   const [activeMode, setActiveMode] = useState<DuelModeKind | null>(null);
   const [activeRole, setActiveRole] = useState<DuelRunnerRole>('host');
-  const [activeDuelId, setActiveDuelId] = useState<string | null>(null);
   const [duelSession, setDuelSession] = useState<DuelSession | null>(null);
   const [laps, setLaps] = useState<DuelLapRecord[]>([]);
-  const [copiedCode, setCopiedCode] = useState<boolean>(false);
   const [arenaNotice, setArenaNotice] = useState<string | null>(null);
   const [xpAwardedForDuel, setXpAwardedForDuel] = useState<boolean>(false);
 
-  // Live Local Runner Movement State (both Online & Local modes drive your live runner)
+  // Live Local Runner Movement State
   const [isRunning, setIsRunning] = useState<boolean>(false);
   const [useRealGps, setUseRealGps] = useState<boolean>(false);
   const [simSpeedKmh, setSimSpeedKmh] = useState<number>(12.5);
@@ -170,9 +138,9 @@ export const DuelModeView: React.FC<DuelModeViewProps> = ({
   const [rivalLastLapCumSec, setRivalLastLapCumSec] = useState<number>(0);
   const [rivalLivePaceMinKm, setRivalLivePaceMinKm] = useState<number>(5.0);
 
-  const myName = userProfile.name?.trim() || firebaseUser?.displayName?.trim() || 'Corredor RUN360X';
+  const myName = userProfile.name?.trim() || 'Corredor RUN360X';
   const myAvatar = userProfile.gender === 'feminino' ? '🏃‍♀️' : '🏃';
-  const myUid = firebaseUser?.uid || 'local-runner';
+  const myUid = 'local-runner';
 
   const selectedMission = useMemo(
     () => TRAINING_LEVELS.find((l) => l.id === selectedMissionId) || TRAINING_LEVELS[1],
@@ -201,7 +169,6 @@ export const DuelModeView: React.FC<DuelModeViewProps> = ({
   const rivalLastLapCumRef = useRef<number>(rivalLastLapCumSec);
   const rivalPaceRef = useRef<number>(rivalLivePaceMinKm);
 
-  const lastFirestoreSyncRef = useRef<number>(0);
   const fogClearedGridRef = useRef<Set<string>>(new Set());
 
   useEffect(() => {
@@ -248,57 +215,7 @@ export const DuelModeView: React.FC<DuelModeViewProps> = ({
     rivalPaceRef.current = rivalLivePaceMinKm;
   }, [rivalLivePaceMinKm]);
 
-  // Subscribe to open online rooms while in lobby and signed in
-  useEffect(() => {
-    if (!firebaseUser || activeMode !== null) {
-      return;
-    }
-    const unsub = subscribeOpenDuels((duels) => {
-      setOpenRooms(duels.filter((d) => d.status !== 'finished'));
-    });
-    return () => unsub();
-  }, [firebaseUser, activeMode]);
-
-  // Subscribe to active online duel session & lap splits
-  useEffect(() => {
-    if (activeMode !== 'online' || !activeDuelId || !firebaseUser) {
-      return;
-    }
-
-    const unsubDuel = subscribeDuelSession(activeDuelId, (updated) => {
-      if (!updated) {
-        setArenaNotice('A sala foi encerrada pelo anfitrião.');
-        return;
-      }
-      setDuelSession(updated);
-
-      // Update opponent trail when remote runner moves
-      const remoteLat = activeRole === 'host' ? updated.guestLat : updated.hostLat;
-      const remoteLng = activeRole === 'host' ? updated.guestLng : updated.hostLng;
-      const hasRemote = activeRole === 'host' ? Boolean(updated.guestId) : Boolean(updated.hostId);
-
-      if (hasRemote) {
-        const nextRemotePos: LatLng = { lat: remoteLat, lng: remoteLng };
-        setOpponentTrail((prev) => {
-          const last = prev[prev.length - 1];
-          if (last && calculateDistanceMeters(last, nextRemotePos) < 0.75) {
-            return prev;
-          }
-          const next = [...prev, nextRemotePos];
-          return next.length > MAX_OPPONENT_TRAIL ? next.slice(next.length - MAX_OPPONENT_TRAIL) : next;
-        });
-      }
-    });
-
-    const unsubLaps = subscribeDuelLaps(activeDuelId, (updatedLaps) => {
-      setLaps(updatedLaps);
-    });
-
-    return () => {
-      unsubDuel();
-      unsubLaps();
-    };
-  }, [activeMode, activeDuelId, activeRole, firebaseUser]);
+  // Local 1v1 arena (zero paid Firestore subscriptions)
 
   // Helper to reset runner coordinates and telemetry for a fresh duel
   const resetArenaTelemetry = (startLatLng: LatLng) => {
@@ -343,9 +260,8 @@ export const DuelModeView: React.FC<DuelModeViewProps> = ({
     fogClearedGridRef.current = new Set();
   };
 
-  // Start Instant Local Live Duel (works immediately without requiring two physical devices)
+  // Start Instant Local Live Duel (100% free, no login or cloud writes required)
   const handleStartLocalDuel = () => {
-    setLobbyError(null);
     const startPos = { ...userPosition };
     resetArenaTelemetry(startPos);
 
@@ -391,105 +307,8 @@ export const DuelModeView: React.FC<DuelModeViewProps> = ({
 
     setActiveMode('local');
     setActiveRole('host');
-    setActiveDuelId(duelId);
     setDuelSession(localSession);
     setIsRunning(true);
-  };
-
-  // Create Online Firestore Duel Room
-  const handleCreateOnlineRoom = async () => {
-    if (!firebaseUser) {
-      setLobbyError('Faça login com Google para criar uma sala online em tempo real.');
-      return;
-    }
-    setLobbyError(null);
-    setIsSubmittingLobby(true);
-    try {
-      const startPos = { ...userPosition };
-      const created = await createOnlineDuelRoom({
-        hostId: firebaseUser.uid,
-        hostName: myName,
-        hostAvatar: myAvatar,
-        missionId: selectedMission.id,
-        missionTitle: `${selectedMission.title} (${selectedMission.codename})`,
-        targetDistanceKm: selectedMission.targetDistanceKm,
-        lapDistanceMeters,
-        startPos,
-        heading: 38,
-      });
-
-      resetArenaTelemetry(startPos);
-      setActiveMode('online');
-      setActiveRole('host');
-      setActiveDuelId(created.id);
-      setDuelSession(created);
-    } catch {
-      setLobbyError('Não foi possível criar a sala agora. Verifique sua conexão e tente novamente.');
-    } finally {
-      setIsSubmittingLobby(false);
-    }
-  };
-
-  // Join Online Firestore Duel Room (by room code or clicking an open room)
-  const handleJoinOnlineRoom = async (roomTarget?: DuelSession) => {
-    if (!firebaseUser) {
-      setLobbyError('Faça login com Google para entrar em uma sala online.');
-      return;
-    }
-    setLobbyError(null);
-    setIsSubmittingLobby(true);
-
-    try {
-      const room = roomTarget || (await findDuelByRoomCode(joinCodeInput));
-      if (!room) {
-        setLobbyError('Sala não encontrada. Confira o código (ex: D-7A4K) e tente novamente.');
-        return;
-      }
-
-      if (room.status === 'finished') {
-        setLobbyError('Este duelo já foi finalizado. Escolha ou crie uma nova sala.');
-        return;
-      }
-
-      const startPos = { ...userPosition };
-
-      if (room.hostId === firebaseUser.uid) {
-        // Rejoin own room as host
-        resetArenaTelemetry({ lat: room.hostLat, lng: room.hostLng });
-        setActiveMode('online');
-        setActiveRole('host');
-        setActiveDuelId(room.id);
-        setDuelSession(room);
-        return;
-      }
-
-      if (room.guestId && room.guestId !== firebaseUser.uid) {
-        setLobbyError('Esta sala já possui 2 corredores ativos.');
-        return;
-      }
-
-      if (!room.guestId) {
-        await joinOnlineDuelRoom({
-          duelId: room.id,
-          guestId: firebaseUser.uid,
-          guestName: myName,
-          guestAvatar: myAvatar,
-          startPos,
-          heading: 38,
-        });
-      }
-
-      resetArenaTelemetry(startPos);
-      setActiveMode('online');
-      setActiveRole('guest');
-      setActiveDuelId(room.id);
-      setDuelSession({ ...room, guestId: firebaseUser.uid, guestName: myName, status: 'active' });
-      setIsRunning(true);
-    } catch {
-      setLobbyError('Erro ao entrar na sala de duelo. Tente novamente.');
-    } finally {
-      setIsSubmittingLobby(false);
-    }
   };
 
   // Record a lap split for the current runner (auto on crossing lapDistanceMeters OR manual button)
@@ -524,25 +343,7 @@ export const DuelModeView: React.FC<DuelModeViewProps> = ({
       recordedAtIso: new Date().toISOString(),
     };
 
-    if (activeMode === 'online' && firebaseUser) {
-      try {
-        await recordOnlineLap({
-          duelId: duelSession.id,
-          runnerId: firebaseUser.uid,
-          runnerRole: activeRole,
-          runnerName: myName,
-          lapNumber: lapNum,
-          lapDistanceMeters: duelSession.lapDistanceMeters,
-          lapTimeSeconds: newLap.lapTimeSeconds,
-          cumulativeSeconds: newLap.cumulativeSeconds,
-          lapPaceMinKm: newLap.lapPaceMinKm,
-        });
-      } catch {
-        setArenaNotice('Falha temporária ao sincronizar volta na nuvem.');
-      }
-    } else {
-      setLaps((prev) => [...prev, newLap]);
-    }
+    setLaps((prev) => [...prev, newLap]);
   };
 
   // Manual "Marcar Volta" button handler
@@ -564,22 +365,7 @@ export const DuelModeView: React.FC<DuelModeViewProps> = ({
   const handleFinishDuel = async () => {
     if (!duelSession) return;
     setIsRunning(false);
-
-    if (activeMode === 'online' && firebaseUser && duelSession.status !== 'finished') {
-      await syncRunnerTelemetry({
-        duelId: duelSession.id,
-        role: activeRole,
-        position: myPosRef.current,
-        heading: myHeadingRef.current,
-        distanceMeters: myDistRef.current,
-        paceMinKm: myPaceRef.current,
-        currentLap: myLapRef.current,
-        elapsedSeconds: myElapsedRef.current,
-        status: 'finished',
-      });
-    } else if (activeMode === 'local') {
-      setDuelSession((prev) => (prev ? { ...prev, status: 'finished' } : prev));
-    }
+    setDuelSession((prev) => (prev ? { ...prev, status: 'finished' } : prev));
 
     if (!xpAwardedForDuel && onDuelFinished && myDistRef.current >= 50) {
       const xpBonus = Math.round(150 + (myDistRef.current / 1000) * 120);
@@ -592,28 +378,10 @@ export const DuelModeView: React.FC<DuelModeViewProps> = ({
   const handleExitDuel = () => {
     setIsRunning(false);
     setActiveMode(null);
-    setActiveDuelId(null);
     setDuelSession(null);
     setLaps([]);
     setOpponentTrail([]);
     setArenaNotice(null);
-  };
-
-  // Delete an open online room created by the current user
-  const handleDeleteOpenRoom = async (duelId: string) => {
-    await deleteOnlineDuelRoom(duelId);
-  };
-
-  // Copy room code
-  const handleCopyRoomCode = async () => {
-    if (!duelSession) return;
-    try {
-      await navigator.clipboard.writeText(duelSession.roomCode);
-      setCopiedCode(true);
-      setTimeout(() => setCopiedCode(false), 2000);
-    } catch {
-      setArenaNotice(`Código da sala: ${duelSession.roomCode}`);
-    }
   };
 
   // Real Geolocation Watcher (when user toggles GPS Real)
@@ -813,30 +581,6 @@ export const DuelModeView: React.FC<DuelModeViewProps> = ({
         }
       }
 
-      // 3. If Online Mode: throttled ~1000ms Firestore telemetry sync
-      if (activeMode === 'online' && firebaseUser) {
-        const nowMs = Date.now();
-        const targetMeters = duelSession.targetDistanceKm * 1000;
-        const reachedFinish = myDistRef.current >= targetMeters;
-
-        if (reachedFinish || nowMs - lastFirestoreSyncRef.current >= 1000) {
-          lastFirestoreSyncRef.current = nowMs;
-          void syncRunnerTelemetry({
-            duelId: duelSession.id,
-            role: activeRole,
-            position: myPosRef.current,
-            heading: myHeadingRef.current,
-            distanceMeters: myDistRef.current,
-            paceMinKm: myPaceRef.current,
-            currentLap: myLapRef.current,
-            elapsedSeconds: nextElapsed,
-            status: reachedFinish ? 'finished' : undefined,
-          });
-          if (reachedFinish) {
-            void handleFinishDuel();
-          }
-        }
-      }
     }, 250);
 
     return () => window.clearInterval(intervalId);
@@ -851,7 +595,6 @@ export const DuelModeView: React.FC<DuelModeViewProps> = ({
     simSpeedKmh,
     isNitroBurst,
     activeRole,
-    firebaseUser,
     selectedMission,
     selectedRivalPreset,
   ]);
@@ -1027,60 +770,14 @@ export const DuelModeView: React.FC<DuelModeViewProps> = ({
           <div className="space-y-1">
             <div className="flex items-center gap-2 text-xs font-mono font-bold uppercase tracking-wider text-orange-500">
               <Swords className="w-4 h-4" />
-              <span>MODO DUELO 1v1 EM TEMPO REAL</span>
+              <span>MODO DUELO 1v1 LOCAL · 100% GRATUITO</span>
             </div>
             <h2 className={`text-2xl sm:text-3xl font-black tracking-tight ${isLight ? 'text-slate-900' : 'text-white'}`}>
               Compare voltas ao vivo na mesma missão
             </h2>
             <p className={`text-sm ${isLight ? 'text-slate-600' : 'text-slate-400'}`}>
-              Acompanhe a distância exata entre os dois corredores no mapa tático e dispute cada parcial de volta em tempo real.
+              Dispute contra pacers adaptativos sem precisar de conta ou servidor pago — acompanhe a distância exata no mapa tático e cada parcial em tempo real.
             </p>
-          </div>
-
-          {/* Mode Toggle: Local Instant vs Online 2-Runner Room */}
-          <div
-            className={`inline-flex p-1 rounded-xl border self-start sm:self-auto ${
-              isLight ? 'bg-slate-100 border-slate-200' : 'bg-slate-950 border-slate-800'
-            }`}
-          >
-            <button
-              type="button"
-              onClick={() => {
-                setLobbyMode('local');
-                setLobbyError(null);
-              }}
-              className={`min-h-[40px] px-3.5 py-2 rounded-lg text-xs font-bold transition cursor-pointer flex items-center gap-1.5 ${
-                lobbyMode === 'local'
-                  ? isLight
-                    ? 'bg-orange-500 text-white shadow-sm'
-                    : 'bg-cyan-400 text-slate-950'
-                  : isLight
-                  ? 'text-slate-600 hover:text-slate-900'
-                  : 'text-slate-400 hover:text-white'
-              }`}
-            >
-              <Zap className="w-3.5 h-3.5" />
-              <span>Duelo Instantâneo</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                setLobbyMode('online');
-                setLobbyError(null);
-              }}
-              className={`min-h-[40px] px-3.5 py-2 rounded-lg text-xs font-bold transition cursor-pointer flex items-center gap-1.5 ${
-                lobbyMode === 'online'
-                  ? isLight
-                    ? 'bg-orange-500 text-white shadow-sm'
-                    : 'bg-cyan-400 text-slate-950'
-                  : isLight
-                  ? 'text-slate-600 hover:text-slate-900'
-                  : 'text-slate-400 hover:text-white'
-              }`}
-            >
-              <Radio className="w-3.5 h-3.5" />
-              <span>Sala Online (2 Corredores)</span>
-            </button>
           </div>
         </div>
 
@@ -1175,215 +872,68 @@ export const DuelModeView: React.FC<DuelModeViewProps> = ({
             </div>
           </div>
 
-          {/* Right Panel: Launch Local Duel OR Create/Join Online Room */}
+          {/* Right Panel: Launch Zero-Cost Instant Local 1v1 Duel */}
           <div className={`${isSmartphone ? '' : 'lg:col-span-5'} rounded-2xl border p-5 space-y-5 ${cardSurface}`}>
-            {lobbyMode === 'local' ? (
-              <>
-                <div>
-                  <h3 className="text-sm font-bold flex items-center gap-2">
-                    <Swords className="w-4 h-4 text-orange-500" />
-                    <span>2. Selecione o Adversário ao Vivo</span>
-                  </h3>
-                  <p className={`text-xs mt-1 ${isLight ? 'text-slate-500' : 'text-slate-400'}`}>
-                    Ideal para iniciar imediatamente com GPS real ou simulador e testar a comparação de voltas em tempo real.
-                  </p>
-                </div>
+            <div>
+              <h3 className="text-sm font-bold flex items-center gap-2">
+                <Swords className="w-4 h-4 text-orange-500" />
+                <span>2. Selecione o Adversário ao Vivo</span>
+              </h3>
+              <p className={`text-xs mt-1 ${isLight ? 'text-slate-500' : 'text-slate-400'}`}>
+                Inicie imediatamente com GPS real ou simulador e dispute cada parcial em tempo real, 100% offline e gratuito.
+              </p>
+            </div>
 
-                <div className="space-y-2.5">
-                  {LOCAL_RIVAL_PRESETS.map((rival) => {
-                    const active = rival.id === selectedRivalId;
-                    const basePace = selectedMission.workoutOptions[1]?.targetPaceMinKm || 5.2;
-                    const estPace = Math.max(3.2, basePace + rival.paceOffsetMinKm);
-                    return (
-                      <button
-                        key={rival.id}
-                        type="button"
-                        onClick={() => setSelectedRivalId(rival.id)}
-                        className={`w-full min-h-[64px] p-3.5 rounded-xl border text-left transition cursor-pointer flex items-center justify-between gap-3 ${
-                          active
-                            ? isLight
-                              ? 'bg-orange-50 border-orange-500'
-                              : 'bg-orange-500/15 border-orange-400'
-                            : isLight
-                            ? 'bg-slate-50 border-slate-200 hover:border-slate-300'
-                            : 'bg-slate-950/60 border-slate-800 hover:border-slate-700'
-                        }`}
-                      >
-                        <div className="flex items-center gap-3 min-w-0">
-                          <span className="text-xl shrink-0">{rival.avatar}</span>
-                          <div className="min-w-0">
-                            <div className="text-xs font-bold truncate">{rival.name}</div>
-                            <div className={`text-[11px] truncate ${isLight ? 'text-slate-500' : 'text-slate-400'}`}>
-                              {rival.profileLabel}
-                            </div>
-                          </div>
+            <div className="space-y-2.5">
+              {LOCAL_RIVAL_PRESETS.map((rival) => {
+                const active = rival.id === selectedRivalId;
+                const basePace = selectedMission.workoutOptions[1]?.targetPaceMinKm || 5.2;
+                const estPace = Math.max(3.2, basePace + rival.paceOffsetMinKm);
+                return (
+                  <button
+                    key={rival.id}
+                    type="button"
+                    onClick={() => setSelectedRivalId(rival.id)}
+                    className={`w-full min-h-[64px] p-3.5 rounded-xl border text-left transition cursor-pointer flex items-center justify-between gap-3 ${
+                      active
+                        ? isLight
+                          ? 'bg-orange-50 border-orange-500'
+                          : 'bg-orange-500/15 border-orange-400'
+                        : isLight
+                        ? 'bg-slate-50 border-slate-200 hover:border-slate-300'
+                        : 'bg-slate-950/60 border-slate-800 hover:border-slate-700'
+                    }`}
+                  >
+                    <div className="flex items-center gap-3 min-w-0">
+                      <span className="text-xl shrink-0">{rival.avatar}</span>
+                      <div className="min-w-0">
+                        <div className="text-xs font-bold truncate">{rival.name}</div>
+                        <div className={`text-[11px] truncate ${isLight ? 'text-slate-500' : 'text-slate-400'}`}>
+                          {rival.profileLabel}
                         </div>
-                        <div className="text-right font-mono shrink-0">
-                          <div className="text-xs font-bold tabular-nums">{formatPace(estPace)}</div>
-                          <div className="text-[10px] opacity-60">pace alvo</div>
-                        </div>
-                      </button>
-                    );
-                  })}
-                </div>
-
-                <button
-                  type="button"
-                  onClick={handleStartLocalDuel}
-                  className={`w-full min-h-[48px] px-4 py-3 rounded-xl font-bold text-sm flex items-center justify-center gap-2 transition cursor-pointer ${
-                    isLight
-                      ? 'bg-orange-500 hover:bg-orange-600 text-white shadow-md'
-                      : 'bg-gradient-to-r from-orange-500 to-amber-400 hover:opacity-95 text-slate-950 shadow-lg'
-                  }`}
-                >
-                  <Swords className="w-4 h-4" />
-                  <span>Iniciar Duelo 1v1 Agora</span>
-                </button>
-              </>
-            ) : (
-              <>
-                <div>
-                  <h3 className="text-sm font-bold flex items-center gap-2">
-                    <Users className="w-4 h-4 text-cyan-400" />
-                    <span>2. Sala Online em Tempo Real</span>
-                  </h3>
-                  <p className={`text-xs mt-1 ${isLight ? 'text-slate-500' : 'text-slate-400'}`}>
-                    Crie uma sala e envie o código para outro corredor acompanhar posição no mapa e tempos de volta ao vivo via nuvem.
-                  </p>
-                </div>
-
-                {!firebaseUser ? (
-                  <div className={`rounded-xl border p-4 space-y-3 ${subtleSurface}`}>
-                    <p className="text-xs leading-relaxed">
-                      Para sincronizar GPS e voltas entre dois corredores online em tempo real, conecte sua conta Google.
-                    </p>
-                    <button
-                      type="button"
-                      onClick={() => void onSignInWithGoogle()}
-                      className="w-full min-h-[44px] px-4 py-2.5 rounded-xl bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-bold text-xs flex items-center justify-center gap-2 transition cursor-pointer"
-                    >
-                      <LogIn className="w-4 h-4" />
-                      <span>Conectar com Google</span>
-                    </button>
-                  </div>
-                ) : (
-                  <div className="space-y-4">
-                    {/* Create Room */}
-                    <button
-                      type="button"
-                      disabled={isSubmittingLobby}
-                      onClick={() => void handleCreateOnlineRoom()}
-                      className={`w-full min-h-[46px] px-4 py-3 rounded-xl font-bold text-sm flex items-center justify-center gap-2 transition cursor-pointer disabled:opacity-50 ${
-                        isLight
-                          ? 'bg-orange-500 hover:bg-orange-600 text-white'
-                          : 'bg-cyan-400 hover:bg-cyan-300 text-slate-950'
-                      }`}
-                    >
-                      <Plus className="w-4 h-4" />
-                      <span>{isSubmittingLobby ? 'Criando sala...' : 'Criar Sala Online de Duelo'}</span>
-                    </button>
-
-                    {/* Join by Room Code */}
-                    <div className={`pt-4 border-t ${isLight ? 'border-slate-200' : 'border-slate-800'} space-y-2`}>
-                      <label className="text-xs font-bold block">Entrar com Código da Sala</label>
-                      <div className="flex gap-2">
-                        <input
-                          type="text"
-                          value={joinCodeInput}
-                          onChange={(e) => setJoinCodeInput(e.target.value.toUpperCase())}
-                          placeholder="Ex: D-7A4K"
-                          maxLength={12}
-                          className={`flex-1 min-h-[44px] px-3.5 rounded-xl border font-mono text-sm uppercase tracking-wider outline-none ${
-                            isLight
-                              ? 'bg-white border-slate-300 text-slate-900 focus:border-orange-500'
-                              : 'bg-slate-950 border-slate-700 text-white focus:border-cyan-400'
-                          }`}
-                        />
-                        <button
-                          type="button"
-                          disabled={isSubmittingLobby || !joinCodeInput.trim()}
-                          onClick={() => void handleJoinOnlineRoom()}
-                          className={`min-h-[44px] px-4 rounded-xl font-bold text-xs transition cursor-pointer disabled:opacity-40 ${
-                            isLight
-                              ? 'bg-slate-900 hover:bg-slate-800 text-white'
-                              : 'bg-orange-500 hover:bg-orange-400 text-slate-950'
-                          }`}
-                        >
-                          Entrar
-                        </button>
                       </div>
                     </div>
-
-                    {/* Open Rooms List */}
-                    <div className={`pt-4 border-t ${isLight ? 'border-slate-200' : 'border-slate-800'} space-y-2.5`}>
-                      <div className="flex items-center justify-between text-xs">
-                        <span className="font-bold">Salas Abertas Agora</span>
-                        <span className="font-mono text-[11px] opacity-70 tabular-nums">
-                          {openRooms.length} {openRooms.length === 1 ? 'sala' : 'salas'}
-                        </span>
-                      </div>
-
-                      {openRooms.length === 0 ? (
-                        <div className={`rounded-xl border p-3.5 text-xs text-center ${subtleSurface}`}>
-                          Nenhuma sala aguardando no momento. Crie a primeira acima ou use o Duelo Instantâneo.
-                        </div>
-                      ) : (
-                        <div className="space-y-2 max-h-[210px] overflow-y-auto pr-1">
-                          {openRooms.map((room) => {
-                            const isMyRoom = room.hostId === firebaseUser.uid;
-                            return (
-                              <div
-                                key={room.id}
-                                className={`p-3 rounded-xl border flex items-center justify-between gap-2 ${subtleSurface}`}
-                              >
-                                <div className="min-w-0">
-                                  <div className="flex items-center gap-1.5 text-xs font-bold">
-                                    <span>{room.hostAvatar || '⚡'}</span>
-                                    <span className="truncate">{room.hostName}</span>
-                                    <span className="opacity-50">·</span>
-                                    <span className="font-mono text-orange-500">{room.roomCode}</span>
-                                  </div>
-                                  <div className="text-[11px] opacity-70 truncate">
-                                    {room.missionTitle} · Volta {room.lapDistanceMeters}m ·{' '}
-                                    {room.status === 'waiting' ? 'Aguardando rival' : 'Em andamento'}
-                                  </div>
-                                </div>
-                                <div className="flex items-center gap-1.5 shrink-0">
-                                  {isMyRoom && (
-                                    <button
-                                      type="button"
-                                      onClick={() => void handleDeleteOpenRoom(room.id)}
-                                      title="Excluir sala"
-                                      className="min-h-[36px] min-w-[36px] rounded-lg border border-rose-500/30 text-rose-400 hover:bg-rose-500/15 flex items-center justify-center cursor-pointer"
-                                    >
-                                      <Trash2 className="w-3.5 h-3.5" />
-                                    </button>
-                                  )}
-                                  <button
-                                    type="button"
-                                    disabled={isSubmittingLobby || (!isMyRoom && room.status !== 'waiting')}
-                                    onClick={() => void handleJoinOnlineRoom(room)}
-                                    className="min-h-[36px] px-3 rounded-lg bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-bold text-xs transition cursor-pointer disabled:opacity-40"
-                                  >
-                                    {isMyRoom ? 'Reentrar' : 'Desafiar'}
-                                  </button>
-                                </div>
-                              </div>
-                            );
-                          })}
-                        </div>
-                      )}
+                    <div className="text-right font-mono shrink-0">
+                      <div className="text-xs font-bold tabular-nums">{formatPace(estPace)}</div>
+                      <div className="text-[10px] opacity-60">pace alvo</div>
                     </div>
-                  </div>
-                )}
-              </>
-            )}
+                  </button>
+                );
+              })}
+            </div>
 
-            {lobbyError && (
-              <div className="rounded-xl border border-rose-500/40 bg-rose-500/10 px-3.5 py-2.5 text-xs text-rose-400 font-medium">
-                {lobbyError}
-              </div>
-            )}
+            <button
+              type="button"
+              onClick={handleStartLocalDuel}
+              className={`w-full min-h-[48px] px-4 py-3 rounded-xl font-bold text-sm flex items-center justify-center gap-2 transition cursor-pointer ${
+                isLight
+                  ? 'bg-orange-500 hover:bg-orange-600 text-white shadow-md'
+                  : 'bg-gradient-to-r from-orange-500 to-amber-400 hover:opacity-95 text-slate-950 shadow-lg'
+              }`}
+            >
+              <Swords className="w-4 h-4" />
+              <span>Iniciar Duelo 1v1 Agora</span>
+            </button>
           </div>
         </div>
       </div>
@@ -1423,21 +973,6 @@ export const DuelModeView: React.FC<DuelModeViewProps> = ({
             </div>
           </div>
 
-          {activeMode === 'online' && (
-            <button
-              type="button"
-              onClick={() => void handleCopyRoomCode()}
-              className={`min-h-[38px] px-3 py-1.5 rounded-xl border font-mono text-xs font-bold flex items-center gap-1.5 transition cursor-pointer ${
-                isLight
-                  ? 'bg-orange-50 border-orange-300 text-orange-800 hover:bg-orange-100'
-                  : 'bg-cyan-950/80 border-cyan-500/40 text-cyan-200 hover:bg-cyan-900'
-              }`}
-              title="Copiar código da sala para enviar ao segundo corredor"
-            >
-              <span>SALA {duelSession.roomCode}</span>
-              {copiedCode ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
-            </button>
-          )}
         </div>
 
         <div className="flex items-center gap-2">
@@ -1458,35 +993,6 @@ export const DuelModeView: React.FC<DuelModeViewProps> = ({
           </button>
         </div>
       </div>
-
-      {/* Waiting for Online Rival Banner */}
-      {activeMode === 'online' && !opponentState?.connected && (
-        <div
-          className={`rounded-2xl border p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${
-            isLight
-              ? 'bg-amber-50 border-amber-300 text-amber-950'
-              : 'bg-amber-950/30 border-amber-500/40 text-amber-100'
-          }`}
-        >
-          <div className="space-y-0.5">
-            <div className="text-sm font-bold flex items-center gap-2">
-              <Radio className="w-4 h-4 text-amber-500 animate-pulse" />
-              <span>Aguardando o 2º corredor entrar na sala {duelSession.roomCode}</span>
-            </div>
-            <p className="text-xs opacity-80">
-              Envie o código acima para o outro atleta entrar na aba Modo Duelo. Você já pode aquecer ou iniciar sua telemetria.
-            </p>
-          </div>
-          <button
-            type="button"
-            onClick={() => void handleCopyRoomCode()}
-            className="min-h-[40px] px-4 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold text-xs flex items-center justify-center gap-1.5 cursor-pointer shrink-0"
-          >
-            {copiedCode ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
-            <span>{copiedCode ? 'Código Copiado!' : 'Copiar Código'}</span>
-          </button>
-        </div>
-      )}
 
       {/* Post-Duel Winner Banner */}
       {isFinished && (
@@ -1536,8 +1042,6 @@ export const DuelModeView: React.FC<DuelModeViewProps> = ({
         <div className={isSmartphone ? 'space-y-3' : 'lg:col-span-7 space-y-3'}>
           <div className={isSmartphone ? 'h-[380px]' : 'h-[520px]'}>
             <TacticalMap
-              apiKey={apiKey}
-              hasValidKey={hasValidKey}
               userPosition={myPos}
               userHeading={myHeading}
               path={myPath}

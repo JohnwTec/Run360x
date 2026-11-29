@@ -1,9 +1,7 @@
-import React, { useState } from 'react';
-import { Map, Polyline, Marker } from '@vis.gl/react-google-maps';
-import { Trophy, Flame, Zap, Mountain, Activity, Award, Navigation, ChevronRight, ChevronDown, ChevronUp, BarChart3, ShieldCheck, Users, Gauge, Sparkles } from 'lucide-react';
-import { WorkoutStats, ConqueredSegment, PathPoint } from '../types';
+import React, { useMemo, useState } from 'react';
+import { Trophy, ChevronDown, ChevronUp, Users, Gauge } from 'lucide-react';
+import { WorkoutStats, ConqueredSegment } from '../types';
 import { formatPace } from '../utils/geo';
-import { DARK_NEON_MAP_STYLE, LIGHT_TACTICAL_MAP_STYLE } from '../constants/mapStyles';
 import { ElevationPaceRecharts } from './ElevationPaceRecharts';
 
 interface ConqueredSegmentsViewProps {
@@ -161,6 +159,42 @@ export const ConqueredSegmentsView: React.FC<ConqueredSegmentsViewProps> = ({ st
 
   const selectedSegment = generatedSegments.find((s) => s.id === selectedSegmentId) || generatedSegments[0];
 
+  // Project segment GPS coordinates into a responsive 800x360 tactical SVG viewport (zero-cost)
+  const projectedSegments = useMemo(() => {
+    const allPts = generatedSegments.flatMap((s) => s.coordinates);
+    if (allPts.length === 0) return [];
+    let minLat = Infinity;
+    let maxLat = -Infinity;
+    let minLng = Infinity;
+    let maxLng = -Infinity;
+    for (const pt of allPts) {
+      if (pt.lat < minLat) minLat = pt.lat;
+      if (pt.lat > maxLat) maxLat = pt.lat;
+      if (pt.lng < minLng) minLng = pt.lng;
+      if (pt.lng > maxLng) maxLng = pt.lng;
+    }
+    const latSpan = Math.max(0.0008, maxLat - minLat);
+    const lngSpan = Math.max(0.0008, maxLng - minLng);
+    const padX = 72;
+    const padY = 48;
+    const drawW = 800 - padX * 2;
+    const drawH = 260 - padY * 2;
+
+    const project = (pt: { lat: number; lng: number }) => ({
+      x: padX + ((pt.lng - minLng) / lngSpan) * drawW,
+      y: padY + ((maxLat - pt.lat) / latSpan) * drawH,
+    });
+
+    return generatedSegments.map((seg) => {
+      const pts = seg.coordinates.map(project);
+      return {
+        seg,
+        pts,
+        pointsAttr: pts.map((p) => `${p.x.toFixed(1)},${p.y.toFixed(1)}`).join(' '),
+      };
+    });
+  }, [generatedSegments]);
+
   return (
     <div className="space-y-6 font-sans">
       {/* SECTION 1: MAPA DE SEGMENTOS CONQUISTADOS */}
@@ -189,7 +223,7 @@ export const ConqueredSegmentsView: React.FC<ConqueredSegmentsViewProps> = ({ st
               <Trophy className="w-6 h-6 text-amber-400 animate-bounce" />
             </h2>
             <p className={`text-xs font-mono mt-0.5 ${isLight ? 'text-slate-500' : 'text-slate-400'}`}>
-              Traçados neon destacados no mapa representam os trechos de maior performance, recordes pessoais e vitórias em subidas.
+              Traçados neon destacados no mapa tático representam os trechos de maior performance, recordes pessoais e vitórias em subidas.
             </p>
           </div>
 
@@ -236,52 +270,126 @@ export const ConqueredSegmentsView: React.FC<ConqueredSegmentsViewProps> = ({ st
           })}
         </div>
 
-        {/* Interactive Google Map with Glowing Neon Segment Overlays */}
+        {/* Zero-Cost Interactive Tactical Vector Segment Map */}
         <div className={`relative h-80 sm:h-96 w-full rounded-2xl border overflow-hidden shadow-xl ${
-          isLight ? 'border-slate-300' : 'border-cyan-500/40'
+          isLight
+            ? 'border-slate-300 bg-gradient-to-br from-slate-100 via-slate-50 to-sky-50'
+            : 'border-cyan-500/40 bg-gradient-to-br from-slate-950 via-slate-900 to-cyan-950/40'
         }`}>
-          <Map
-            defaultCenter={defaultCenter}
-            defaultZoom={16}
-            mapId="CONQUERED_SEGMENTS_MAP"
-            styles={isLight ? LIGHT_TACTICAL_MAP_STYLE : DARK_NEON_MAP_STYLE}
-            internalUsageAttributionIds={['gmp_mcp_codeassist_v1_aistudio']}
-            style={{ width: '100%', height: '100%', position: 'absolute' }}
-            disableDefaultUI={true}
+          <svg
+            viewBox="0 0 800 360"
+            preserveAspectRatio="xMidYMid meet"
+            className="w-full h-full"
+            role="img"
+            aria-label="Mapa tático vetorial dos segmentos conquistados"
           >
-            {/* Draw Polylines for each Conquered Segment */}
-            {generatedSegments.map((seg) => {
+            <defs>
+              <pattern id="seg-tactical-grid" width="40" height="40" patternUnits="userSpaceOnUse">
+                <path
+                  d="M 40 0 L 0 0 0 40"
+                  fill="none"
+                  stroke={isLight ? 'rgba(100,116,139,0.16)' : 'rgba(6,182,212,0.14)'}
+                  strokeWidth="1"
+                />
+              </pattern>
+              <filter id="seg-neon-glow" x="-30%" y="-30%" width="160%" height="160%">
+                <feGaussianBlur stdDeviation="5" result="blur" />
+                <feMerge>
+                  <feMergeNode in="blur" />
+                  <feMergeNode in="SourceGraphic" />
+                </feMerge>
+              </filter>
+            </defs>
+
+            <rect width="800" height="360" fill="url(#seg-tactical-grid)" />
+
+            {/* Subtle Radar Concentric Rings */}
+            <circle
+              cx="400"
+              cy="145"
+              r="110"
+              fill="none"
+              stroke={isLight ? 'rgba(14,165,233,0.18)' : 'rgba(6,182,212,0.16)'}
+              strokeDasharray="4 6"
+            />
+            <circle
+              cx="400"
+              cy="145"
+              r="185"
+              fill="none"
+              stroke={isLight ? 'rgba(14,165,233,0.12)' : 'rgba(6,182,212,0.1)'}
+              strokeDasharray="6 8"
+            />
+
+            {/* Neon Route Polylines */}
+            {projectedSegments.map(({ seg, pts, pointsAttr }, index) => {
               const isSelected = seg.id === selectedSegmentId;
+              const startPt = pts[0];
+              const endPt = pts[pts.length - 1];
 
               return (
-                <React.Fragment key={seg.id}>
-                  {/* Thick Glow Underlying Polyline */}
-                  <Polyline
-                    path={seg.coordinates}
-                    strokeColor={seg.neonColor}
-                    strokeOpacity={isSelected ? 0.9 : 0.4}
-                    strokeWeight={isSelected ? 12 : 6}
+                <g
+                  key={seg.id}
+                  onClick={() => setSelectedSegmentId(seg.id)}
+                  className="cursor-pointer"
+                >
+                  {/* Outer Neon Glow */}
+                  <polyline
+                    points={pointsAttr}
+                    fill="none"
+                    stroke={seg.neonColor}
+                    strokeWidth={isSelected ? 14 : 7}
+                    strokeOpacity={isSelected ? 0.85 : 0.35}
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                    filter="url(#seg-neon-glow)"
                   />
-
-                  {/* Sharp Center Core Polyline */}
-                  <Polyline
-                    path={seg.coordinates}
-                    strokeColor="#ffffff"
-                    strokeOpacity={0.95}
-                    strokeWeight={isSelected ? 4 : 2}
+                  {/* Crisp Inner Core */}
+                  <polyline
+                    points={pointsAttr}
+                    fill="none"
+                    stroke="#ffffff"
+                    strokeWidth={isSelected ? 4 : 2}
+                    strokeOpacity={isSelected ? 0.95 : 0.65}
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
                   />
-
-                  {/* Segment Start & End Markers */}
-                  {seg.coordinates.length > 0 && (
-                    <Marker
-                      position={seg.coordinates[0]}
-                      title={`Início: ${seg.name}`}
-                    />
+                  {/* Segment Start Marker */}
+                  {startPt && (
+                    <g transform={`translate(${startPt.x}, ${startPt.y})`}>
+                      <circle r={isSelected ? 11 : 8} fill={seg.neonColor} fillOpacity="0.28" />
+                      <circle r={isSelected ? 6 : 4.5} fill={seg.neonColor} stroke="#ffffff" strokeWidth="2" />
+                      <text
+                        y="-12"
+                        textAnchor="middle"
+                        fontSize="10"
+                        fontFamily="monospace"
+                        fontWeight="bold"
+                        fill={isLight ? '#0f172a' : '#e2e8f0'}
+                      >
+                        S{index + 1}
+                      </text>
+                    </g>
                   )}
-                </React.Fragment>
+                  {/* Final Segment Finish Flag Dot */}
+                  {index === projectedSegments.length - 1 && endPt && (
+                    <g transform={`translate(${endPt.x}, ${endPt.y})`}>
+                      <circle r="8" fill="#10b981" stroke="#ffffff" strokeWidth="2.5" />
+                    </g>
+                  )}
+                </g>
               );
             })}
-          </Map>
+          </svg>
+
+          {/* Top-Right Tactical Telemetry Tag */}
+          <div className={`absolute top-3 right-3 px-2.5 py-1 rounded-lg border font-mono text-[10px] font-bold backdrop-blur-md ${
+            isLight
+              ? 'bg-white/90 border-slate-300 text-slate-700'
+              : 'bg-slate-950/85 border-cyan-500/40 text-cyan-300'
+          }`}>
+            RADAR VETORIAL · {defaultCenter.lat.toFixed(4)}, {defaultCenter.lng.toFixed(4)}
+          </div>
 
           {/* Floating Selected Segment Info Panel */}
           <div className="absolute bottom-4 left-4 right-4 sm:right-auto sm:max-w-md bg-slate-950/90 border border-cyan-500/40 backdrop-blur-md p-4 rounded-2xl font-mono text-xs text-slate-100 shadow-2xl space-y-2">

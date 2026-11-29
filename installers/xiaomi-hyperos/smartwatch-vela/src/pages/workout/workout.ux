@@ -1,0 +1,221 @@
+<template>
+  <div class="watch-root">
+    <text class="brand">RUN360X</text>
+    <text class="mode">{{ modeLabel }}</text>
+
+    <div class="metric-row">
+      <div class="metric-box">
+        <text class="metric-label">PACE</text>
+        <text class="metric-value cyan">{{ paceFormatted }}</text>
+      </div>
+      <div class="metric-box">
+        <text class="metric-label">DIST</text>
+        <text class="metric-value">{{ distanceKm }} km</text>
+      </div>
+    </div>
+
+    <div class="hr-row">
+      <text class="hr-bpm">{{ heartRate }} BPM</text>
+      <text class="hr-zone">Z{{ hrZone }}</text>
+    </div>
+
+    <input
+      class="cta-btn"
+      type="button"
+      value="{{ isRunning ? 'PAUSAR' : 'INICIAR' }}"
+      onclick="toggleWorkout"
+    />
+  </div>
+</template>
+
+<script>
+import geolocation from '@system.geolocation';
+import sensor from '@system.sensor';
+import vibrator from '@system.vibrator';
+import brightness from '@system.brightness';
+
+export default {
+  private: {
+    isRunning: false,
+    modeLabel: 'ESTRADA GPS',
+    heartRate: 72,
+    hrZone: 1,
+    distanceMeters: 0,
+    speedMps: 0,
+    lastCoords: null,
+  },
+
+  computed: {
+    distanceKm() {
+      return (this.distanceMeters / 1000).toFixed(2);
+    },
+    paceFormatted() {
+      if (this.speedMps < 0.5) return '--:--';
+      const secPerKm = Math.round(1000 / this.speedMps);
+      const min = Math.floor(secPerKm / 60);
+      const sec = secPerKm % 60;
+      return `${min}:${sec < 10 ? '0' : ''}${sec}`;
+    },
+  },
+
+  onInit() {
+    brightness.setKeepScreenOn({ keepScreenOn: true });
+  },
+
+  toggleWorkout() {
+    this.isRunning = !this.isRunning;
+    vibrator.vibrate({ mode: 'short' });
+
+    if (this.isRunning) {
+      this.startTelemetry();
+    } else {
+      this.stopTelemetry();
+    }
+  },
+
+  startTelemetry() {
+    const maxHr = 220 - (this.$app.$def.globalData.athleteAge || 30);
+
+    sensor.subscribeHeartRate({
+      callback: (res) => {
+        if (!res || !res.heartRate) return;
+        this.heartRate = Math.round(res.heartRate);
+        const pct = this.heartRate / maxHr;
+        this.hrZone = pct >= 0.9 ? 5 : pct >= 0.8 ? 4 : pct >= 0.7 ? 3 : pct >= 0.6 ? 2 : 1;
+        this.syncToPhone();
+      },
+    });
+
+    geolocation.subscribe({
+      coordType: 'wgs84',
+      callback: (pos) => {
+        if (!pos) return;
+        if (typeof pos.speed === 'number' && pos.speed >= 0) {
+          this.speedMps = pos.speed;
+        }
+        if (this.lastCoords) {
+          this.distanceMeters += this.haversine(
+            this.lastCoords.lat,
+            this.lastCoords.lng,
+            pos.latitude,
+            pos.longitude
+          );
+        }
+        this.lastCoords = { lat: pos.latitude, lng: pos.longitude };
+        this.syncToPhone();
+      },
+    });
+  },
+
+  stopTelemetry() {
+    sensor.unsubscribeHeartRate();
+    geolocation.unsubscribe();
+    this.lastCoords = null;
+  },
+
+  syncToPhone() {
+    const conn = this.$app.$def.globalData.conn;
+    if (!conn) return;
+    conn.send({
+      data: JSON.stringify({
+        type: 'WATCH_TELEMETRY',
+        heartRate: this.heartRate,
+        hrZone: this.hrZone,
+        distanceMeters: Math.round(this.distanceMeters),
+        speedKmh: +(this.speedMps * 3.6).toFixed(1),
+        ts: Date.now(),
+      }),
+    });
+  },
+
+  haversine(lat1, lon1, lat2, lon2) {
+    const R = 6371000;
+    const toRad = (d) => (d * Math.PI) / 180;
+    const dLat = toRad(lat2 - lat1);
+    const dLon = toRad(lon2 - lon1);
+    const a =
+      Math.sin(dLat / 2) * Math.sin(dLat / 2) +
+      Math.cos(toRad(lat1)) * Math.cos(toRad(lat2)) *
+      Math.sin(dLon / 2) * Math.sin(dLon / 2);
+    return R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+  },
+
+  onDestroy() {
+    this.stopTelemetry();
+    brightness.setKeepScreenOn({ keepScreenOn: false });
+  },
+};
+</script>
+
+<style>
+.watch-root {
+  width: 466px;
+  height: 466px;
+  background-color: #020617;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  padding: 28px;
+}
+.brand {
+  color: #22d3ee;
+  font-size: 24px;
+  font-weight: bold;
+  letter-spacing: 3px;
+}
+.mode {
+  color: #94a3b8;
+  font-size: 18px;
+  margin-top: 6px;
+  margin-bottom: 18px;
+}
+.metric-row {
+  flex-direction: row;
+  justify-content: space-between;
+  width: 340px;
+  margin-bottom: 18px;
+}
+.metric-box {
+  flex-direction: column;
+  align-items: center;
+  width: 160px;
+}
+.metric-label {
+  color: #64748b;
+  font-size: 16px;
+}
+.metric-value {
+  color: #f8fafc;
+  font-size: 36px;
+  font-weight: bold;
+}
+.cyan {
+  color: #22d3ee;
+}
+.hr-row {
+  flex-direction: row;
+  align-items: center;
+  justify-content: center;
+  margin-bottom: 22px;
+}
+.hr-bpm {
+  color: #f43f5e;
+  font-size: 32px;
+  font-weight: bold;
+  margin-right: 12px;
+}
+.hr-zone {
+  color: #10b981;
+  font-size: 26px;
+  font-weight: bold;
+}
+.cta-btn {
+  width: 220px;
+  height: 68px;
+  border-radius: 34px;
+  background-color: #06b6d4;
+  color: #020617;
+  font-size: 24px;
+  font-weight: bold;
+}
+</style>

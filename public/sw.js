@@ -1,9 +1,13 @@
-const CACHE_NAME = 'run360x-pwa-v1';
+const CACHE_NAME = 'run360x-pwa-v2';
 const STATIC_ASSETS = [
   '/',
   '/index.html',
   '/manifest.json',
   '/icon.svg',
+  '/pwa-192x192.png',
+  '/pwa-512x512.png',
+  '/pwa-maskable-512x512.png',
+  '/apple-touch-icon.png',
 ];
 
 // Custom Offline HTML fallback page if no cache or network is available

@@ -1,0 +1,21 @@
+{
+  "store": "Xiaomi GetApps",
+  "packageName": "com.run360x.app",
+  "defaultLanguage": "pt-BR",
+  "appName": "RUN360X",
+  "subtitle": "Corrida Gamificada, Arena 3D & GPS",
+  "category": "Health & Fitness",
+  "ageRating": "Livre",
+  "supportedABIs": ["arm64-v8a", "armeabi-v7a"],
+  "minAndroidApi": 26,
+  "targetAndroidApi": 35,
+  "privacyPermissionsRationale": {
+    "ACCESS_FINE_LOCATION": "Rastreamento preciso de corrida de rua, pista 400m/200m e trilha com cálculo de ritmo e ganho de elevação.",
+    "BODY_SENSORS": "Leitura em tempo real da frequência cardíaca e cálculo dinâmico das zonas Z1 a Z5.",
+    "FOREGROUND_SERVICE_LOCATION": "Continuidade do GPS com tela bloqueada durante treinos longos no HyperOS."
+  },
+  "icons": {
+    "launcher512": "/pwa-512x512.png",
+    "adaptiveMaskable512": "/pwa-maskable-512x512.png"
+  }
+}

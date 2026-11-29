@@ -1,16 +1,6 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
-import {
-  APIProvider,
-  Map as GoogleMap,
-  Map3D,
-  MapMode,
-  Marker3D,
-  Pin,
-  useMap,
-} from '@vis.gl/react-google-maps';
-import { Plus, Minus, LocateFixed, Swords, Box, Globe, Layers, Compass as CompassIcon } from 'lucide-react';
+import React, { useEffect, useRef, useState } from 'react';
+import { Plus, Minus, LocateFixed, Swords, Box, Globe, Layers } from 'lucide-react';
 import { LatLng, PathPoint, XPOrb, CombatZone, DuelMapOpponent } from '../types';
-import { DARK_NEON_MAP_STYLE, LIGHT_TACTICAL_MAP_STYLE } from '../constants/mapStyles';
 import { Local3DMapLayer, MapVisualStyle } from './Local3DMapLayer';
 
 const MIN_ZOOM = 13;
@@ -24,25 +14,9 @@ type MapOrientationMode = 'north-up' | 'heading-up';
 
 const MAP_STYLE_STORAGE_KEY = 'run360x_map_visual_style';
 const MAP_3D_STORAGE_KEY = 'run360x_map_3d_enabled';
-
-function checkWebGL2Support(): boolean {
-  if (typeof window === 'undefined' || typeof document === 'undefined') return false;
-  try {
-    const testCanvas = document.createElement('canvas');
-    return Boolean(testCanvas.getContext('webgl2'));
-  } catch {
-    return false;
-  }
-}
-
-function zoomToCameraRangeMeters(zoom: number): number {
-  // Smooth mapping: Z17 ~= 320m camera range, Z18 ~= 175m, Z16 ~= 600m
-  return Math.max(90, Math.min(4500, Math.round(320 * Math.pow(1.88, DEFAULT_ZOOM - zoom))));
-}
+const MAP_ORIENTATION_STORAGE_KEY = 'run360x_map_orientation';
 
 interface TacticalMapProps {
-  apiKey: string;
-  hasValidKey: boolean;
   userPosition: LatLng;
   userHeading: number;
   path: PathPoint[];
@@ -57,103 +31,7 @@ interface TacticalMapProps {
   duelOpponent?: DuelMapOpponent | null;
 }
 
-// Helper component inside APIProvider to manipulate Google Maps 2D / Vector 3D instance
-function MapOverlayController({
-  userPosition,
-  userHeading,
-  orientationMode,
-  zoomLevel,
-  is3DView,
-  tiltAngle,
-  recenterNonce,
-  onSyncZoom,
-}: {
-  userPosition: LatLng;
-  userHeading: number;
-  orientationMode: MapOrientationMode;
-  zoomLevel: number;
-  is3DView: boolean;
-  tiltAngle: number;
-  recenterNonce: number;
-  onSyncZoom: (z: number) => void;
-}) {
-  const map = useMap();
-  const latestUserPositionRef = useRef<LatLng>(userPosition);
-
-  useEffect(() => {
-    latestUserPositionRef.current = userPosition;
-    if (map) {
-      map.panTo(userPosition);
-    }
-  }, [map, userPosition]);
-
-  // Sync Google Maps camera heading & 3D tilt angle
-  useEffect(() => {
-    if (!map) return;
-    const targetHeading = orientationMode === 'heading-up' ? userHeading : 0;
-    const targetTilt = is3DView ? tiltAngle : 0;
-    if (typeof map.moveCamera === 'function') {
-      map.moveCamera({
-        center: latestUserPositionRef.current,
-        zoom: map.getZoom() ?? zoomLevel,
-        heading: targetHeading,
-        tilt: targetTilt,
-      });
-    } else {
-      if (typeof map.setHeading === 'function') map.setHeading(targetHeading);
-      if (typeof map.setTilt === 'function') map.setTilt(targetTilt);
-    }
-  }, [map, orientationMode, userHeading, zoomLevel, is3DView, tiltAngle]);
-
-  useEffect(() => {
-    if (map && map.getZoom() !== zoomLevel) {
-      map.setZoom(zoomLevel);
-    }
-  }, [map, zoomLevel]);
-
-  // Explicit Re-center trigger: immediately snap camera center to userPosition
-  useEffect(() => {
-    if (map && recenterNonce > 0) {
-      const targetHeading = orientationMode === 'heading-up' ? userHeading : 0;
-      const targetTilt = is3DView ? tiltAngle : 0;
-      if (typeof map.moveCamera === 'function') {
-        map.moveCamera({
-          center: latestUserPositionRef.current,
-          zoom: RECENTER_ZOOM,
-          heading: targetHeading,
-          tilt: targetTilt,
-        });
-      } else {
-        map.setZoom(RECENTER_ZOOM);
-        map.panTo(latestUserPositionRef.current);
-        if (typeof map.setHeading === 'function') map.setHeading(targetHeading);
-        if (typeof map.setTilt === 'function') map.setTilt(targetTilt);
-      }
-    }
-  }, [map, recenterNonce, orientationMode, userHeading, is3DView, tiltAngle]);
-
-  useEffect(() => {
-    if (!map) return;
-    const listener = map.addListener('zoom_changed', () => {
-      const z = map.getZoom();
-      if (typeof z === 'number') {
-        const clamped = Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, Math.round(z)));
-        onSyncZoom(clamped);
-      }
-    });
-    return () => {
-      listener.remove();
-    };
-  }, [map, onSyncZoom]);
-
-  return null;
-}
-
-const MAP_ORIENTATION_STORAGE_KEY = 'run360x_map_orientation';
-
 export const TacticalMap: React.FC<TacticalMapProps> = ({
-  apiKey,
-  hasValidKey,
   userPosition,
   userHeading,
   path,
@@ -168,7 +46,6 @@ export const TacticalMap: React.FC<TacticalMapProps> = ({
   duelOpponent = null,
 }) => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
-  const [useGoogleMaps, setUseGoogleMaps] = useState(hasValidKey);
   const [zoomLevel, setZoomLevel] = useState<number>(DEFAULT_ZOOM);
   const [mapStyleMode, setMapStyleMode] = useState<MapVisualStyle>(() => {
     if (typeof window === 'undefined') return 'realistic';
@@ -182,7 +59,6 @@ export const TacticalMap: React.FC<TacticalMapProps> = ({
   });
   const [pitchIndex, setPitchIndex] = useState<number>(1); // default 58°
   const tiltAngle = PITCH_PRESETS[pitchIndex];
-  const webgl2Available = useMemo(() => checkWebGL2Support(), []);
 
   const [orientationMode, setOrientationMode] = useState<MapOrientationMode>(() => {
     if (typeof window === 'undefined') return 'north-up';
@@ -192,15 +68,10 @@ export const TacticalMap: React.FC<TacticalMapProps> = ({
   const [compassPulse, setCompassPulse] = useState<number>(0);
   const compassPulseTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const currentMapAngleRef = useRef<number>(0);
-  const [recenterNonce, setRecenterNonce] = useState<number>(0);
   const [justRecentered, setJustRecentered] = useState<boolean>(false);
   const recenterTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [zoomPulse, setZoomPulse] = useState<{ target: 'in' | 'out' | 'reset'; seq: number } | null>(null);
   const zoomPulseTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-
-  useEffect(() => {
-    setUseGoogleMaps(hasValidKey);
-  }, [hasValidKey]);
 
   const handleSelectStyleMode = (mode: MapVisualStyle) => {
     setMapStyleMode(mode);
@@ -222,11 +93,6 @@ export const TacticalMap: React.FC<TacticalMapProps> = ({
   const handleCyclePitch = () => {
     setPitchIndex((prev) => (prev + 1) % PITCH_PRESETS.length);
   };
-
-  const isGoogleMapsActive = useGoogleMaps && Boolean(apiKey);
-  const isGooglePhotorealistic3D =
-    isGoogleMapsActive && is3DView && mapStyleMode === 'realistic' && webgl2Available;
-  const isGoogleVector3D = isGoogleMapsActive && is3DView && mapStyleMode === 'tech';
 
   useEffect(() => {
     return () => {
@@ -263,7 +129,6 @@ export const TacticalMap: React.FC<TacticalMapProps> = ({
 
   const handleRecenter = () => {
     setZoomLevel(RECENTER_ZOOM);
-    setRecenterNonce((n) => n + 1);
     setJustRecentered(true);
     if (recenterTimerRef.current) clearTimeout(recenterTimerRef.current);
     recenterTimerRef.current = setTimeout(() => setJustRecentered(false), 700);
@@ -905,7 +770,7 @@ export const TacticalMap: React.FC<TacticalMapProps> = ({
       ctx.restore();
 
       // 8b. Subtle 3D Vertical Beacon Pillar rising from Runner position in 3D Perspective mode
-      if (is3DView && !isGooglePhotorealistic3D) {
+      if (is3DView) {
         ctx.save();
         const beamGrad = ctx.createLinearGradient(centerX, centerY, centerX, centerY - 56);
         beamGrad.addColorStop(0, isLight ? 'rgba(2, 132, 199, 0.72)' : 'rgba(0, 240, 255, 0.78)');
@@ -948,25 +813,15 @@ export const TacticalMap: React.FC<TacticalMapProps> = ({
     duelOpponent,
     mapStyleMode,
     is3DView,
-    isGooglePhotorealistic3D,
   ]);
 
   const effectiveRotationDeg = isHeadingUp ? -userHeading : 0;
-  const stage3DTransform =
-    !isGoogleMapsActive && is3DView
-      ? {
-          transform: `perspective(1050px) rotateX(${tiltAngle}deg) scale(1.26)`,
-          transformOrigin: '50% 58%',
-        }
-      : undefined;
-
-  const canvasOverlay3DTransform =
-    isGoogleVector3D
-      ? {
-          transform: `perspective(1050px) rotateX(${tiltAngle}deg) scale(1.16)`,
-          transformOrigin: '50% 56%',
-        }
-      : undefined;
+  const stage3DTransform = is3DView
+    ? {
+        transform: `perspective(1050px) rotateX(${tiltAngle}deg) scale(1.26)`,
+        transformOrigin: '50% 58%',
+      }
+    : undefined;
 
   return (
     <div
@@ -976,104 +831,24 @@ export const TacticalMap: React.FC<TacticalMapProps> = ({
           : 'bg-slate-950 border border-cyan-500/20 shadow-[0_0_40px_rgba(0,0,0,0.8)]'
       }`}
     >
-      {/* LAYER 1: GOOGLE MAPS PLATFORM (Photorealistic 3D / Vector 3D / 2D) OR LOCAL REAL-WORLD 3D STAGE */}
-      {isGoogleMapsActive ? (
-        <APIProvider apiKey={apiKey} version="weekly" language="pt-BR" region="BR">
-          {isGooglePhotorealistic3D ? (
-            <Map3D
-              mode={MapMode.HYBRID}
-              center={{ lat: userPosition.lat, lng: userPosition.lng, altitude: 0 }}
-              range={zoomToCameraRangeMeters(zoomLevel)}
-              tilt={tiltAngle}
-              heading={isHeadingUp ? userHeading : 0}
-              defaultUIHidden
-              internalUsageAttributionIds={['gmp_mcp_codeassist_v1_aistudio']}
-              style={{ width: '100%', height: '100%', position: 'absolute', inset: 0 }}
-            >
-              <Marker3D
-                position={{ lat: userPosition.lat, lng: userPosition.lng, altitude: 18 }}
-                label="VOCÊ"
-              >
-                <Pin background="#06b6d4" borderColor="#083344" glyphColor="#ffffff" scale={1.15} />
-              </Marker3D>
-              {duelOpponent && (
-                <Marker3D
-                  position={{
-                    lat: duelOpponent.position.lat,
-                    lng: duelOpponent.position.lng,
-                    altitude: 18,
-                  }}
-                  label={`${duelOpponent.name.split(' ')[0]} · ${Math.round(duelOpponent.separationMeters)}m`}
-                >
-                  <Pin background="#f97316" borderColor="#431407" glyphColor="#ffffff" scale={1.15} />
-                </Marker3D>
-              )}
-            </Map3D>
-          ) : (
-            <GoogleMap
-              key={`gmap-${mapStyleMode}-${is3DView ? '3d' : '2d'}-${theme}`}
-              defaultCenter={{ lat: userPosition.lat, lng: userPosition.lng }}
-              defaultZoom={zoomLevel}
-              defaultTilt={is3DView ? tiltAngle : 0}
-              defaultHeading={isHeadingUp ? userHeading : 0}
-              renderingType={is3DView ? 'VECTOR' : undefined}
-              mapId={is3DView ? 'DEMO_MAP_ID' : undefined}
-              colorScheme={is3DView ? (isLight ? 'LIGHT' : 'DARK') : undefined}
-              mapTypeId={mapStyleMode === 'realistic' ? 'hybrid' : 'roadmap'}
-              styles={
-                !is3DView && mapStyleMode === 'tech'
-                  ? isLight
-                    ? LIGHT_TACTICAL_MAP_STYLE
-                    : DARK_NEON_MAP_STYLE
-                  : undefined
-              }
-              internalUsageAttributionIds={['gmp_mcp_codeassist_v1_aistudio']}
-              style={{ width: '100%', height: '100%', position: 'absolute', inset: 0 }}
-              disableDefaultUI
-            >
-              <MapOverlayController
-                userPosition={userPosition}
-                userHeading={userHeading}
-                orientationMode={orientationMode}
-                zoomLevel={zoomLevel}
-                is3DView={is3DView}
-                tiltAngle={tiltAngle}
-                recenterNonce={recenterNonce}
-                onSyncZoom={setZoomLevel}
-              />
-            </GoogleMap>
-          )}
-        </APIProvider>
-      ) : null}
+      {/* UNIFIED ZERO-COST 3D PERSPECTIVE STAGE (Free Esri/CARTO/OSM Tiles + Tactical Canvas HUD) */}
+      <div
+        className="absolute inset-0 transition-transform duration-500 ease-out will-change-transform"
+        style={stage3DTransform}
+      >
+        <Local3DMapLayer
+          center={userPosition}
+          zoom={zoomLevel}
+          rotationDeg={effectiveRotationDeg}
+          styleMode={mapStyleMode}
+          theme={theme}
+          is3D={is3DView}
+        />
+        <canvas ref={canvasRef} className="absolute inset-0 w-full h-full pointer-events-none z-10" />
+      </div>
 
-      {/* LAYER 2: UNIFIED LOCAL 3D PERSPECTIVE STAGE (Real Local Satellite/Street Tiles + Tactical Canvas HUD) */}
-      {!isGoogleMapsActive ? (
-        <div
-          className="absolute inset-0 transition-transform duration-500 ease-out will-change-transform"
-          style={stage3DTransform}
-        >
-          <Local3DMapLayer
-            center={userPosition}
-            zoom={zoomLevel}
-            rotationDeg={effectiveRotationDeg}
-            styleMode={mapStyleMode}
-            theme={theme}
-            is3D={is3DView}
-          />
-          <canvas ref={canvasRef} className="absolute inset-0 w-full h-full pointer-events-none z-10" />
-        </div>
-      ) : (
-        !isGooglePhotorealistic3D && (
-          <canvas
-            ref={canvasRef}
-            className="absolute inset-0 w-full h-full pointer-events-none z-10 transition-transform duration-500"
-            style={canvasOverlay3DTransform}
-          />
-        )
-      )}
-
-      {/* Atmospheric 3D Horizon Depth Haze (creates realistic sky/depth illusion at top edge in 3D mode) */}
-      {is3DView && !isGooglePhotorealistic3D && (
+      {/* Atmospheric 3D Horizon Depth Haze */}
+      {is3DView && (
         <div
           className={`pointer-events-none absolute inset-x-0 top-0 h-28 z-20 transition-opacity duration-500 ${
             mapStyleMode === 'realistic'
@@ -1098,7 +873,7 @@ export const TacticalMap: React.FC<TacticalMapProps> = ({
       >
         <span className={`w-2 h-2 rounded-full animate-ping ${isLight ? 'bg-orange-500' : 'bg-cyan-400'}`} />
         <span className="truncate">
-          {isGoogleMapsActive ? 'GOOGLE MAPS' : 'MAPA LOCAL'}{' '}
+          MAPA TÁTICO{' '}
           <strong className={isLight ? 'text-orange-600' : 'text-white'}>
             {mapStyleMode === 'realistic' ? 'REALISTA' : 'TECNOLÓGICO'} {is3DView ? '3D' : '2D'}
           </strong>
@@ -1333,9 +1108,7 @@ export const TacticalMap: React.FC<TacticalMapProps> = ({
             ? 'Heading-Up (following runner direction) • Click to switch to Compass North-Up'
             : 'Compass North-Up (True North locked up) • Click to switch to Heading-Up'
         }
-        className={`absolute ${
-          useGoogleMaps && apiKey ? 'bottom-9' : 'bottom-4'
-        } left-3 z-30 overflow-hidden px-3 py-2 rounded-xl border backdrop-blur-md flex items-center gap-2.5 shadow-lg transition-all cursor-pointer ${
+        className={`absolute bottom-4 left-3 z-30 overflow-hidden px-3 py-2 rounded-xl border backdrop-blur-md flex items-center gap-2.5 shadow-lg transition-all cursor-pointer ${
           compassPulse
             ? hasActiveCombatZone
               ? 'animate-zoom-neon-pulse-combat border-rose-400 text-white'
@@ -1426,13 +1199,9 @@ export const TacticalMap: React.FC<TacticalMapProps> = ({
       </button>
 
       {/* Bottom-Right Floating 3D Perspective & Visual Style Switcher (Realista vs Tecnológico) */}
-      <div
-        className={`absolute ${
-          isGoogleMapsActive ? 'bottom-9' : 'bottom-4'
-        } right-3 z-30 flex flex-col items-end gap-1.5`}
-      >
+      <div className="absolute bottom-4 right-3 z-30 flex flex-col items-end gap-1.5">
         <div className="flex flex-wrap items-center justify-end gap-1.5">
-          {/* Style Switcher: Realista (Satellite/Photorealistic) vs Tecnológico (Cyber/Vector) */}
+          {/* Style Switcher: Realista (Satellite) vs Tecnológico (Vector/Cyber) */}
           <div
             className={`inline-flex p-0.5 rounded-xl border backdrop-blur-md shadow-lg ${
               isLight
@@ -1452,7 +1221,7 @@ export const TacticalMap: React.FC<TacticalMapProps> = ({
                     : 'bg-emerald-400 text-slate-950'
                   : 'opacity-75 hover:opacity-100'
               }`}
-              title="Mapa Realista com satélite, ruas e edifícios 3D"
+              title="Mapa Realista com satélite, ruas e perspectiva 3D"
             >
               <Globe className="w-3.5 h-3.5" />
               <span>Realista</span>
@@ -1467,7 +1236,7 @@ export const TacticalMap: React.FC<TacticalMapProps> = ({
                     : 'bg-cyan-400 text-slate-950'
                   : 'opacity-75 hover:opacity-100'
               }`}
-              title="Mapa Tecnológico estilo Google Maps Vector + Grid Tático"
+              title="Mapa Tecnológico Vetorial + Grid Tático"
             >
               <Layers className="w-3.5 h-3.5" />
               <span>Tecnológico</span>
@@ -1515,37 +1284,18 @@ export const TacticalMap: React.FC<TacticalMapProps> = ({
               </button>
             )}
           </div>
-
-          {/* Optional Engine Switcher when a Google Maps API Key is configured */}
-          {hasValidKey && (
-            <button
-              type="button"
-              onClick={() => setUseGoogleMaps((prev) => !prev)}
-              className={`min-h-[36px] px-2.5 py-1 rounded-xl border text-[11px] font-mono font-bold transition cursor-pointer backdrop-blur-md flex items-center gap-1 ${
-                isLight
-                  ? 'bg-white/95 border-slate-300 text-slate-700 hover:text-slate-950 shadow-sm'
-                  : 'bg-slate-900/95 border-cyan-500/40 text-cyan-300 hover:text-white'
-              }`}
-              title="Alternar motor Google Maps / Mapa Local"
-            >
-              <CompassIcon className="w-3.5 h-3.5" />
-              <span className="hidden sm:inline">{useGoogleMaps ? 'Google' : 'Local'}</span>
-            </button>
-          )}
         </div>
 
-        {/* Map Data Attribution (always visible for local imagery/streets) */}
-        {!isGoogleMapsActive && (
-          <div
-            className={`px-2 py-0.5 rounded text-[9px] font-mono backdrop-blur-sm ${
-              isLight ? 'bg-white/75 text-slate-600' : 'bg-slate-950/70 text-slate-400'
-            }`}
-          >
-            {mapStyleMode === 'realistic'
-              ? 'Satélite Esri · Rótulos CARTO · © OpenStreetMap'
-              : 'Mapa Vetorial CARTO · © OpenStreetMap'}
-          </div>
-        )}
+        {/* Free Open Map Data Attribution */}
+        <div
+          className={`px-2 py-0.5 rounded text-[9px] font-mono backdrop-blur-sm ${
+            isLight ? 'bg-white/75 text-slate-600' : 'bg-slate-950/70 text-slate-400'
+          }`}
+        >
+          {mapStyleMode === 'realistic'
+            ? 'Satélite Esri · Rótulos CARTO · © OpenStreetMap'
+            : 'Mapa Vetorial CARTO · © OpenStreetMap'}
+        </div>
       </div>
     </div>
   );

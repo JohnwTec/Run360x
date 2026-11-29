@@ -41,10 +41,13 @@ import { WeatherModal } from './WeatherModal';
 import { AudioCoachSettingsModal } from './AudioCoachSettingsModal';
 import { LivePaceBarChart, LivePaceSample } from './LivePaceBarChart';
 import { HeartRateZonesPanel } from './HeartRateZonesPanel';
-import { computeHeartRateTelemetry } from '../utils/heartRateZones';
+import { computeHeartRateTelemetry, HeartRateZoneId } from '../utils/heartRateZones';
 import { SpeedLinesOverlay } from './SpeedLinesOverlay';
+import { HeartRateCombatOverlay } from './HeartRateCombatOverlay';
+import { CoachTipCard, CoachTipTriggerEvent } from './CoachTipCard';
 
 const HYPER_SPEED_THRESHOLD_KMH = 16;
+const HR_COMBAT_SOUND_COOLDOWN_MS = 10000;
 
 interface WorkoutHUDProps {
   level: TrainingLevel;
@@ -93,6 +96,12 @@ interface WorkoutHUDProps {
   // Athlete Age for Dynamic Heart Rate Zones
   athleteAge?: number;
   onUpdateAthleteAge?: (nextAge: number) => void;
+
+  // Progression & Coach Tip Events (Level Up / Mission Completion)
+  userLevel?: number;
+  userBaseXp?: number;
+  recentMilestoneEvent?: CoachTipTriggerEvent | null;
+  onOpenCrossTraining?: () => void;
 }
 
 export const WorkoutHUD: React.FC<WorkoutHUDProps> = ({
@@ -136,6 +145,10 @@ export const WorkoutHUD: React.FC<WorkoutHUDProps> = ({
   onChangeIncline,
   athleteAge = 28,
   onUpdateAthleteAge,
+  userLevel = 1,
+  userBaseXp = 0,
+  recentMilestoneEvent = null,
+  onOpenCrossTraining,
 }) => {
   const [isLocked, setIsLocked] = useState(false);
   const [currentDateTime, setCurrentDateTime] = useState('');
@@ -145,8 +158,15 @@ export const WorkoutHUD: React.FC<WorkoutHUDProps> = ({
   const [showAudioModal, setShowAudioModal] = useState<boolean>(false);
   const [audioSnap, setAudioSnap] = useState<AudioCoachSnapshot>(() => tacticalAudio.getSnapshot());
   const [paceHistory, setPaceHistory] = useState<LivePaceSample[]>([]);
+  const [activeCoachEvent, setActiveCoachEvent] = useState<CoachTipTriggerEvent | null>(recentMilestoneEvent);
   const lastPaceSampleSecRef = useRef<number>(-1);
   const lastSampledPaceRef = useRef<number | null>(null);
+  const lastLiveLevelRef = useRef<number>(Math.max(userLevel, Math.floor(userBaseXp / 1000) + 1));
+  const missionTargetCompletedRef = useRef<boolean>(false);
+  const clearedZonesCountRef = useRef<number>(0);
+  const dismissedEventIdsRef = useRef<Set<string>>(new Set());
+  const prevHrZoneRef = useRef<HeartRateZoneId>(1);
+  const lastCriticalSoundAtRef = useRef<number>(0);
 
   const isLight = theme === 'light';
 
@@ -227,6 +247,16 @@ export const WorkoutHUD: React.FC<WorkoutHUDProps> = ({
     ? Math.min(100, Math.round(((currentSpeedKmh - HYPER_SPEED_THRESHOLD_KMH) / 6) * 100))
     : 0;
 
+  // Heart Rate Combat Zone detection (Zone 4 Limiar Anaeróbico & Zone 5 VO2 Máx)
+  const currentHrZoneId = hrTelemetry.activeZone.id;
+  const isHrCombatZone = isActive && !isPaused && (currentHrZoneId === 4 || currentHrZoneId === 5);
+  const isHrZone5Critical = isHrCombatZone && currentHrZoneId === 5;
+  const hrPulseDurationStyle = isHrCombatZone
+    ? ({
+        '--hr-pulse-duration': `${(60 / Math.min(210, Math.max(120, baseHeartRate || 165))).toFixed(2)}s`,
+      } as React.CSSProperties)
+    : undefined;
+
   // Haptic Feedback helper
   const triggerHaptic = (pattern: number | number[] = 100) => {
     if (typeof window !== 'undefined' && 'vibrate' in navigator) {
@@ -243,10 +273,114 @@ export const WorkoutHUD: React.FC<WorkoutHUDProps> = ({
     triggerHaptic([100, 50, 100]);
   }, [currentIntervalIndex]);
 
+  // Play 'intensidade crítica' sound + haptic pulse upon entering Zone 4 or escalating to Zone 5
+  useEffect(() => {
+    if (!isActive || elapsedSeconds === 0) {
+      prevHrZoneRef.current = 1;
+      lastCriticalSoundAtRef.current = 0;
+      return;
+    }
+
+    if (isPaused) {
+      prevHrZoneRef.current = currentHrZoneId;
+      return;
+    }
+
+    const prevZone = prevHrZoneRef.current;
+    const nowMs = Date.now();
+    const enteredCombatFromLower = prevZone < 4 && (currentHrZoneId === 4 || currentHrZoneId === 5);
+    const escalatedToZone5 = prevZone === 4 && currentHrZoneId === 5;
+
+    if (escalatedToZone5) {
+      tacticalAudio.playCriticalIntensitySound(5);
+      triggerHaptic([120, 45, 120, 45, 180]);
+      lastCriticalSoundAtRef.current = nowMs;
+    } else if (
+      enteredCombatFromLower &&
+      nowMs - lastCriticalSoundAtRef.current >= HR_COMBAT_SOUND_COOLDOWN_MS
+    ) {
+      tacticalAudio.playCriticalIntensitySound(currentHrZoneId === 5 ? 5 : 4);
+      triggerHaptic(currentHrZoneId === 5 ? [120, 45, 120, 45, 180] : [90, 40, 140]);
+      lastCriticalSoundAtRef.current = nowMs;
+    }
+
+    prevHrZoneRef.current = currentHrZoneId;
+  }, [isActive, isPaused, elapsedSeconds, currentHrZoneId]);
+
   // Ring gauge progress calculation
   const targetMeters = (level.targetDistanceKm || 3) * 1000;
   const distanceProgressPercent = Math.min(100, (totalDistanceMeters / targetMeters) * 100);
   const strokeDashoffset = 440 - (440 * distanceProgressPercent) / 100;
+
+  // Sync post-session Level Up / Mission Completion milestone into WorkoutHUD
+  useEffect(() => {
+    if (recentMilestoneEvent && !dismissedEventIdsRef.current.has(recentMilestoneEvent.id)) {
+      setActiveCoachEvent(recentMilestoneEvent);
+    }
+  }, [recentMilestoneEvent]);
+
+  // Reset live milestone trackers when a fresh workout starts
+  useEffect(() => {
+    if (elapsedSeconds === 0) {
+      lastLiveLevelRef.current = Math.max(userLevel, Math.floor(userBaseXp / 1000) + 1);
+      missionTargetCompletedRef.current = false;
+      clearedZonesCountRef.current = 0;
+    }
+  }, [elapsedSeconds, userLevel, userBaseXp]);
+
+  // Detect live in-run Level Up (crossing 1000 XP level boundary)
+  useEffect(() => {
+    if (!isActive) return;
+    const liveTotalXp = userBaseXp + xpGained;
+    const computedLiveLevel = Math.max(userLevel, Math.floor(liveTotalXp / 1000) + 1);
+    if (computedLiveLevel > lastLiveLevelRef.current) {
+      lastLiveLevelRef.current = computedLiveLevel;
+      const eventId = `live-levelup-${computedLiveLevel}`;
+      if (!dismissedEventIdsRef.current.has(eventId)) {
+        setActiveCoachEvent({
+          id: eventId,
+          kind: 'level_up',
+          headline: `Level Up Alcançado · Nível ${computedLiveLevel}`,
+          subline: `+${xpGained} XP acumulados nesta sessão`,
+          newLevel: computedLiveLevel,
+        });
+      }
+    }
+  }, [isActive, userBaseXp, userLevel, xpGained]);
+
+  // Detect live in-run Mission Completion (100% target distance or Combat Zone cleared)
+  useEffect(() => {
+    if (!isActive) return;
+
+    if (!missionTargetCompletedRef.current && totalDistanceMeters >= targetMeters) {
+      missionTargetCompletedRef.current = true;
+      const eventId = `mission-dist-${level.id}-${targetMeters}`;
+      if (!dismissedEventIdsRef.current.has(eventId)) {
+        setActiveCoachEvent({
+          id: eventId,
+          kind: 'mission_complete',
+          headline: `Missão Concluída · ${level.targetDistanceKm} km`,
+          subline: level.conquestSectorName,
+        });
+      }
+      return;
+    }
+
+    const clearedCount = combatZones.filter((z) => z.cleared).length;
+    if (clearedCount > clearedZonesCountRef.current) {
+      clearedZonesCountRef.current = clearedCount;
+      const lastCleared = combatZones.filter((z) => z.cleared)[clearedCount - 1];
+      const eventId = `mission-zone-${lastCleared?.id || clearedCount}`;
+      if (!dismissedEventIdsRef.current.has(eventId)) {
+        setActiveCoachEvent({
+          id: eventId,
+          kind: 'mission_complete',
+          headline: `Objetivo Concluído · ${lastCleared?.title || 'Zona de Combate'}`,
+          subline: 'Sugestão de fortificação calibrada para seu ritmo atual',
+        });
+      }
+    }
+  }, [isActive, totalDistanceMeters, targetMeters, level.id, level.targetDistanceKm, level.conquestSectorName, combatZones]);
 
   // Pace Delta check
   const targetPace = currentInterval.targetPaceMinKm;
@@ -312,6 +446,15 @@ export const WorkoutHUD: React.FC<WorkoutHUDProps> = ({
         active={isHyperSpeed}
         speedKmh={currentSpeedKmh}
         thresholdKmh={HYPER_SPEED_THRESHOLD_KMH}
+        theme={theme}
+        variant="viewport"
+      />
+      {/* Heart Rate Combat Zone Overlay (Z4/Z5): Neon Red Chromatic Color Distortion */}
+      <HeartRateCombatOverlay
+        active={isHrCombatZone}
+        zoneId={currentHrZoneId}
+        bpm={baseHeartRate}
+        pctMaxHr={hrTelemetry.pctMaxHr}
         theme={theme}
         variant="viewport"
       />
@@ -469,6 +612,34 @@ export const WorkoutHUD: React.FC<WorkoutHUDProps> = ({
         );
       })()}
 
+      {/* Coach Tip Card: appears automatically after Level Up or Mission Completion events */}
+      {activeCoachEvent && (
+        <CoachTipCard
+          event={activeCoachEvent}
+          performance={{
+            currentPaceMinKm,
+            targetPaceMinKm: targetPace,
+            currentSpeedKmh,
+            maxSpeedKmh,
+            totalDistanceMeters,
+            elapsedSeconds,
+            heartRateBpm: baseHeartRate,
+            heartZoneCode: hrTelemetry.activeZone.code,
+            heartZoneNumber: hrTelemetry.activeZone.id,
+            cadencePpm: currentCadencePpm,
+            venue,
+            inclinePercent,
+            elevationGainMeters,
+          }}
+          onDismiss={() => {
+            dismissedEventIdsRef.current.add(activeCoachEvent.id);
+            setActiveCoachEvent(null);
+          }}
+          onOpenCrossTraining={onOpenCrossTraining}
+          theme={theme}
+        />
+      )}
+
       {/* Geolocation Velocity Auto-Pause Banner & Stationary Countdown */}
       {isPaused && isAutoPaused && (
         <div
@@ -526,8 +697,17 @@ export const WorkoutHUD: React.FC<WorkoutHUDProps> = ({
 
       {/* Main Circular Gauge Card (Life Run / Strava / Runna Style) */}
       <div
+        style={hrPulseDurationStyle}
         className={`relative overflow-hidden p-6 rounded-3xl border flex flex-col items-center justify-center text-center shadow-lg transition-all duration-300 ${
-          isHyperSpeed
+          isHrCombatZone
+            ? isLight
+              ? `bg-rose-50/90 border-rose-500 text-slate-900 ${
+                  isHrZone5Critical ? 'hud-combat-neon-card-z5' : 'hud-combat-neon-card'
+                }`
+              : `bg-slate-950/95 border-rose-500/90 text-white ${
+                  isHrZone5Critical ? 'hud-combat-neon-card-z5' : 'hud-combat-neon-card'
+                }`
+            : isHyperSpeed
             ? isLight
               ? 'bg-white border-orange-400 text-slate-800 hud-hyperspeed-card'
               : 'bg-slate-900/95 border-cyan-400/80 text-white hud-hyperspeed-card'
@@ -545,14 +725,57 @@ export const WorkoutHUD: React.FC<WorkoutHUDProps> = ({
           variant="hud"
         />
 
-        {/* Phase & Live Hyper-Speed Status Header */}
+        {/* Local HUD Neon Red Chromatic Color Distortion Overlay (Heart Rate Z4/Z5) */}
+        <HeartRateCombatOverlay
+          active={isHrCombatZone}
+          zoneId={currentHrZoneId}
+          bpm={baseHeartRate}
+          pctMaxHr={hrTelemetry.pctMaxHr}
+          theme={theme}
+          variant="hud"
+        />
+
+        {/* Phase, Heart Rate Combat Zone & Hyper-Speed Status Header */}
         <div className="relative z-10 mb-3 flex flex-col items-center gap-1.5">
+          {isHrCombatZone && (
+            <div
+              role="status"
+              aria-live="polite"
+              className={`flex items-center gap-2 text-[11px] font-mono font-black uppercase tracking-wider tabular-nums ${
+                isLight ? 'text-rose-700' : 'text-rose-400'
+              }`}
+            >
+              <ShieldAlert className="w-3.5 h-3.5 text-rose-500 shrink-0" />
+              <span>
+                {isHrZone5Critical
+                  ? 'ZONA DE COMBATE CRÍTICA · Z5 VO2 MÁX'
+                  : 'ZONA DE COMBATE ATIVA · Z4 LIMIAR'}
+              </span>
+              <span className="opacity-50">·</span>
+              <span>
+                {baseHeartRate} BPM ({hrTelemetry.pctMaxHr}%)
+              </span>
+              <button
+                type="button"
+                onClick={() => tacticalAudio.playCriticalIntensitySound(isHrZone5Critical ? 5 : 4)}
+                title="Reproduzir alerta sonoro de intensidade crítica"
+                className={`p-1 rounded-md border transition cursor-pointer ${
+                  isLight
+                    ? 'border-rose-300 bg-rose-100/80 hover:bg-rose-200 text-rose-700'
+                    : 'border-rose-500/40 bg-rose-950/80 hover:bg-rose-900 text-rose-300'
+                }`}
+              >
+                <Volume2 className="w-3 h-3" />
+              </button>
+            </div>
+          )}
+
           <span
             className={`px-3 py-1 rounded-full text-xs font-mono font-bold uppercase tracking-wider border ${
-              currentInterval.type === 'sprint'
+              isHrCombatZone || currentInterval.type === 'sprint'
                 ? isLight
                   ? 'bg-rose-100 text-rose-700 border-rose-300 animate-pulse'
-                  : 'bg-rose-950 text-rose-400 border-rose-500/40 animate-pulse'
+                  : 'bg-rose-950 text-rose-400 border-rose-500/60 animate-pulse'
                 : isLight
                 ? 'bg-orange-100 text-orange-700 border-orange-300'
                 : 'bg-cyan-950 text-cyan-300 border-cyan-500/40'
@@ -585,7 +808,15 @@ export const WorkoutHUD: React.FC<WorkoutHUDProps> = ({
               cx="80"
               cy="80"
               r="70"
-              className={isLight ? 'stroke-slate-200' : 'stroke-slate-800'}
+              className={
+                isHrCombatZone
+                  ? isLight
+                    ? 'stroke-rose-200'
+                    : 'stroke-rose-950'
+                  : isLight
+                  ? 'stroke-slate-200'
+                  : 'stroke-slate-800'
+              }
               strokeWidth="10"
               fill="transparent"
             />
@@ -595,7 +826,11 @@ export const WorkoutHUD: React.FC<WorkoutHUDProps> = ({
               cy="80"
               r="70"
               className={`transition-all duration-500 ${
-                isHyperSpeed
+                isHrCombatZone
+                  ? isHrZone5Critical
+                    ? 'stroke-red-500'
+                    : 'stroke-rose-500'
+                  : isHyperSpeed
                   ? isLight
                     ? 'stroke-amber-500'
                     : 'stroke-amber-400'
@@ -613,12 +848,18 @@ export const WorkoutHUD: React.FC<WorkoutHUDProps> = ({
 
           {/* Inner Circle Timer & Speed Text */}
           <div className="absolute inset-0 flex flex-col items-center justify-center pointer-events-none">
-            <span className={`text-[10px] font-mono uppercase tracking-widest ${isLight ? 'text-slate-500' : 'text-slate-400'}`}>
-              TEMPO TOTAL
+            <span className={`text-[10px] font-mono uppercase tracking-widest ${isHrCombatZone ? (isLight ? 'text-rose-700 font-bold' : 'text-rose-300 font-bold') : isLight ? 'text-slate-500' : 'text-slate-400'}`}>
+              {isHrCombatZone ? (isHrZone5Critical ? 'INTENSIDADE CRÍTICA' : 'ZONA DE COMBATE') : 'TEMPO TOTAL'}
             </span>
             <span
               className={`text-3xl sm:text-4xl font-black font-mono tabular-nums tracking-tight my-0.5 transition-all ${
-                isHyperSpeed ? 'hud-speed-blur-text scale-[1.03]' : ''
+                isHrCombatZone
+                  ? isHrZone5Critical
+                    ? 'hud-combat-chromatic-text-z5 scale-[1.04]'
+                    : 'hud-combat-chromatic-text scale-[1.02]'
+                  : isHyperSpeed
+                  ? 'hud-speed-blur-text scale-[1.03]'
+                  : ''
               } ${isLight ? 'text-slate-900' : 'text-white'}`}
             >
               {formatTime(elapsedSeconds)}

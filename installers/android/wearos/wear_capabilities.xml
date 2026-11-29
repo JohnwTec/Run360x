@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Capacidades declaradas no Wearable CapabilityClient para pareamento automático Celular <-> Relógio -->
+    <string-array name="android_wear_capabilities">
+        <item>run360x_watch_telemetry</item>
+        <item>run360x_heart_rate_zones</item>
+        <item>run360x_ghost_runner_sync</item>
+        <item>run360x_track_lap_alerts</item>
+    </string-array>
+</resources>

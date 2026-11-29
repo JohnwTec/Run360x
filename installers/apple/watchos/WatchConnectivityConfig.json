@@ -1,0 +1,24 @@
+{
+  "protocol": "WatchConnectivity",
+  "companionBundleId": "com.run360x.app",
+  "watchBundleId": "com.run360x.app.watchkitapp",
+  "appGroup": "group.com.run360x.shared",
+  "supportedWatchModels": [
+    "Apple Watch Series 6+",
+    "Apple Watch SE (2nd Gen+)",
+    "Apple Watch Ultra / Ultra 2"
+  ],
+  "minimumWatchOS": "10.0",
+  "workoutModes": [
+    { "id": "road", "hkActivityType": "HKWorkoutActivityTypeRunning", "locationType": "outdoor" },
+    { "id": "track_400", "hkActivityType": "HKWorkoutActivityTypeRunning", "locationType": "outdoor", "lapMeters": 400 },
+    { "id": "track_200", "hkActivityType": "HKWorkoutActivityTypeRunning", "locationType": "indoor", "lapMeters": 200 },
+    { "id": "treadmill", "hkActivityType": "HKWorkoutActivityTypeRunning", "locationType": "indoor" },
+    { "id": "trail", "hkActivityType": "HKWorkoutActivityTypeRunning", "locationType": "outdoor", "elevationTracking": true }
+  ],
+  "syncChannels": {
+    "liveTelemetryHz": 1,
+    "metrics": ["heartRateBpm", "heartRateZone", "paceMinKm", "speedKmh", "distanceMeters", "elevationGainMeters", "cadenceSpm"],
+    "hapticEvents": ["lapCompleted", "zoneAlert", "ghostOvertake", "levelUp"]
+  }
+}

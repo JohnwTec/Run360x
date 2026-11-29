@@ -1,0 +1,22 @@
+{
+  "applinks": {
+    "details": [
+      {
+        "appIDs": [
+          "REPLACE_WITH_APPLE_TEAM_ID.com.run360x.app"
+        ],
+        "components": [
+          {
+            "/": "/*",
+            "comment": "Abre rotas, desafios e sessões RUN360X diretamente no app nativo iOS"
+          }
+        ]
+      }
+    ]
+  },
+  "webcredentials": {
+    "apps": [
+      "REPLACE_WITH_APPLE_TEAM_ID.com.run360x.app"
+    ]
+  }
+}

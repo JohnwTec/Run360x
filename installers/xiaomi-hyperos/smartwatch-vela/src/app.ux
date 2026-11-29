@@ -1,0 +1,35 @@
+<script>
+import interconnect from '@system.interconnect';
+
+export default {
+  globalData: {
+    conn: null,
+    athleteAge: 30,
+    activeMode: 'road',
+    lastSyncTimestamp: 0,
+  },
+
+  onCreate() {
+    this.conn = interconnect.instance();
+    this.conn.onmessage = (data) => {
+      try {
+        const payload = JSON.parse(data.data);
+        if (payload.type === 'ATHLETE_PROFILE' && payload.age) {
+          this.globalData.athleteAge = payload.age;
+        }
+        if (payload.type === 'WORKOUT_MODE' && payload.mode) {
+          this.globalData.activeMode = payload.mode;
+        }
+      } catch (e) {
+        console.warn('RUN360X Vela interconnect parse error:', e);
+      }
+    };
+  },
+
+  onDestroy() {
+    if (this.conn) {
+      this.conn.onmessage = null;
+    }
+  },
+};
+</script>

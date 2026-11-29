@@ -6,8 +6,6 @@ import {
   Flame,
   Heart,
   Loader2,
-  LogIn,
-  LogOut,
   MessageCircle,
   Send,
   Shield,
@@ -15,32 +13,12 @@ import {
   Trophy,
   Users,
 } from 'lucide-react';
-import { User as FirebaseUser } from 'firebase/auth';
-import {
-  collection,
-  deleteDoc,
-  doc,
-  limit,
-  onSnapshot,
-  query,
-  serverTimestamp,
-  Timestamp,
-  where,
-  writeBatch,
-} from 'firebase/firestore';
 import { CommunityComment, CommunityPost, UserProfile, WorkoutStats } from '../types';
 import {
   COMMUNITY_BACKDROP_PRESETS,
   renderCompositeSharePng,
   ROUTE_PRESETS,
 } from '../utils/communityMetrics';
-import {
-  db,
-  handleFirestoreError,
-  OperationType,
-  signInWithGoogle,
-  signOutFromGoogle,
-} from '../firebase';
 import { FloatingTelemetryOverlay } from './FloatingTelemetryOverlay';
 import { CameraShareComposerModal } from './CameraShareComposerModal';
 import { CommunityTeamsSection } from './CommunityTeamsSection';
@@ -51,7 +29,6 @@ export type CommunitySubTab = 'feed' | 'equipes' | 'ranking-equipes';
 
 interface CommunityViewProps {
   userProfile: UserProfile;
-  firebaseUser: FirebaseUser | null;
   teamsStore: UseCommunityTeamsResult;
   initialWorkoutToShare?: WorkoutStats | null;
   autoOpenCamera?: boolean;
@@ -67,6 +44,8 @@ interface CommunityViewProps {
 type FeedFilter = 'todos' | 'meus' | 'rapidos' | 'longos';
 
 const LOCAL_POSTS_STORAGE_KEY = 'run360x_community_local_posts_v1';
+const LOCAL_COMMENTS_STORAGE_KEY = 'run360x_community_local_comments_v1';
+const LOCAL_LIKED_STORAGE_KEY = 'run360x_community_local_liked_v1';
 
 // Starter showcase posts so the community tab is rich even before first cloud sync
 const SHOWCASE_POSTS: CommunityPost[] = [
@@ -205,7 +184,6 @@ class CommunityErrorBoundary extends React.Component<BoundaryProps, BoundaryStat
 
 const CommunityFeedInner: React.FC<CommunityViewProps> = ({
   userProfile,
-  firebaseUser,
   teamsStore,
   initialWorkoutToShare = null,
   autoOpenCamera = false,
@@ -222,7 +200,6 @@ const CommunityFeedInner: React.FC<CommunityViewProps> = ({
   const [openCreateTeamTrigger, setOpenCreateTeamTrigger] = useState<boolean>(autoOpenCreateTeam);
   const [targetTeamId, setTargetTeamId] = useState<string | null>(inspectTeamId);
   const [filter, setFilter] = useState<FeedFilter>('todos');
-  const [cloudPosts, setCloudPosts] = useState<CommunityPost[]>([]);
   const [localPosts, setLocalPosts] = useState<CommunityPost[]>(() => {
     try {
       const saved = localStorage.getItem(LOCAL_POSTS_STORAGE_KEY);
@@ -231,20 +208,40 @@ const CommunityFeedInner: React.FC<CommunityViewProps> = ({
       return [];
     }
   });
-  const [isLoadingCloud, setIsLoadingCloud] = useState<boolean>(false);
-  const [isSigningIn, setIsSigningIn] = useState<boolean>(false);
-  const [syncNotice, setSyncNotice] = useState<string | null>(null);
+  const isLoadingCloud = false;
 
   // Camera composer state
   const [showCameraModal, setShowCameraModal] = useState<boolean>(autoOpenCamera);
 
-  // Kudos & Comments per post
-  const [likedPostIds, setLikedPostIds] = useState<Set<string>>(new Set());
-  const [localKudosBoost, setLocalKudosBoost] = useState<Record<string, number>>({});
+  // Kudos & Comments per post (persisted locally — zero cloud cost)
+  const [likedPostIds, setLikedPostIds] = useState<Set<string>>(() => {
+    try {
+      const saved = localStorage.getItem(LOCAL_LIKED_STORAGE_KEY);
+      return saved ? new Set(JSON.parse(saved) as string[]) : new Set();
+    } catch {
+      return new Set();
+    }
+  });
+  const [localKudosBoost, setLocalKudosBoost] = useState<Record<string, number>>(() => {
+    try {
+      const saved = localStorage.getItem(LOCAL_LIKED_STORAGE_KEY);
+      const ids: string[] = saved ? JSON.parse(saved) : [];
+      return Object.fromEntries(ids.map((id) => [id, 1]));
+    } catch {
+      return {};
+    }
+  });
   const [expandedCommentsPostId, setExpandedCommentsPostId] = useState<string | null>(null);
-  const [commentsByPost, setCommentsByPost] = useState<Record<string, CommunityComment[]>>({});
+  const [commentsByPost, setCommentsByPost] = useState<Record<string, CommunityComment[]>>(() => {
+    try {
+      const saved = localStorage.getItem(LOCAL_COMMENTS_STORAGE_KEY);
+      return saved ? (JSON.parse(saved) as Record<string, CommunityComment[]>) : {};
+    } catch {
+      return {};
+    }
+  });
   const [commentDraft, setCommentDraft] = useState<string>('');
-  const [isSubmittingComment, setIsSubmittingComment] = useState<boolean>(false);
+  const isSubmittingComment = false;
   const [downloadingPostId, setDownloadingPostId] = useState<string | null>(null);
   const [downloadedPostId, setDownloadedPostId] = useState<string | null>(null);
 
@@ -272,123 +269,9 @@ const CommunityFeedInner: React.FC<CommunityViewProps> = ({
     }
   }, [inspectTeamId, onClearInspectTeamId]);
 
-  // Real-time Firestore listener for interconnected community posts (strictly when authenticated)
-  useEffect(() => {
-    if (!firebaseUser) {
-      setCloudPosts([]);
-      setIsLoadingCloud(false);
-      return;
-    }
-
-    setIsLoadingCloud(true);
-    setSyncNotice(null);
-
-    const postsQuery = query(
-      collection(db, 'communityPosts'),
-      where('visibility', '==', 'community'),
-      limit(50)
-    );
-
-    const unsubscribe = onSnapshot(
-      postsQuery,
-      (snapshot) => {
-        const items: CommunityPost[] = snapshot.docs.map((docSnap) => {
-          const data = docSnap.data();
-          const createdTs = data.createdAt as Timestamp | undefined;
-          const createdAtIso = createdTs?.toDate ? createdTs.toDate().toISOString() : new Date().toISOString();
-
-          return {
-            id: docSnap.id,
-            authorId: String(data.authorId || ''),
-            authorName: String(data.authorName || 'Atleta'),
-            authorAvatar: String(data.authorAvatar || '🏃'),
-            authorLevel: Number(data.authorLevel || 1),
-            ageCategoryLabel: String(data.ageCategoryLabel || '21 à 30 anos'),
-            genderLabel: String(data.genderLabel || 'Masculino'),
-            achievementTitle: String(data.achievementTitle || 'Treino Concluído'),
-            vibrantText: String(data.vibrantText || ''),
-            overlayStyle: data.overlayStyle || 'neon',
-            hudAnchor: data.hudAnchor || 'bottom',
-            distanceKm: Number(data.distanceKm || 0),
-            avgPaceMinKm: Number(data.avgPaceMinKm || 5.3),
-            fastestKmPaceMinKm: Number(data.fastestKmPaceMinKm || 4.5),
-            avgSpeedKmh: Number(data.avgSpeedKmh || 11.2),
-            durationSeconds: Number(data.durationSeconds || 1800),
-            xpGained: Number(data.xpGained || 0),
-            routeLine: Array.isArray(data.routeLine) ? data.routeLine : ROUTE_PRESETS.urbanLoop,
-            photoDataUrl: String(data.photoDataUrl || COMMUNITY_BACKDROP_PRESETS[0].src),
-            visibility: 'community',
-            kudosCount: Number(data.kudosCount || 0),
-            commentsCount: Number(data.commentsCount || 0),
-            createdAtIso,
-            isLocalOnly: false,
-          };
-        });
-
-        items.sort((a, b) => new Date(b.createdAtIso).getTime() - new Date(a.createdAtIso).getTime());
-        setCloudPosts(items);
-        setIsLoadingCloud(false);
-      },
-      (error) => {
-        setIsLoadingCloud(false);
-        setSyncNotice('Não foi possível ler o feed em nuvem. Verifique sua conexão.');
-        try {
-          handleFirestoreError(error, OperationType.LIST, 'communityPosts');
-        } catch {
-          // Handled gracefully in UI state
-        }
-      }
-    );
-
-    return () => unsubscribe();
-  }, [firebaseUser]);
-
-  // Listen to comments for the currently expanded cloud post
-  useEffect(() => {
-    if (!firebaseUser || !expandedCommentsPostId) return;
-    const isCloudPost = cloudPosts.some((p) => p.id === expandedCommentsPostId);
-    if (!isCloudPost) return;
-
-    const commentsPath = `communityPosts/${expandedCommentsPostId}/comments`;
-    const commentsQuery = query(
-      collection(db, 'communityPosts', expandedCommentsPostId, 'comments'),
-      where('postId', '==', expandedCommentsPostId),
-      limit(40)
-    );
-
-    const unsubscribe = onSnapshot(
-      commentsQuery,
-      (snap) => {
-        const list: CommunityComment[] = snap.docs.map((d) => {
-          const data = d.data();
-          const ts = data.createdAt as Timestamp | undefined;
-          return {
-            id: d.id,
-            postId: String(data.postId || expandedCommentsPostId),
-            authorId: String(data.authorId || ''),
-            authorName: String(data.authorName || 'Atleta'),
-            text: String(data.text || ''),
-            createdAtIso: ts?.toDate ? ts.toDate().toISOString() : new Date().toISOString(),
-          };
-        });
-        list.sort((a, b) => new Date(a.createdAtIso).getTime() - new Date(b.createdAtIso).getTime());
-        setCommentsByPost((prev) => ({ ...prev, [expandedCommentsPostId]: list }));
-      },
-      (error) => {
-        try {
-          handleFirestoreError(error, OperationType.LIST, commentsPath);
-        } catch {
-          // Logged via structured handler
-        }
-      }
-    );
-
-    return () => unsubscribe();
-  }, [firebaseUser, expandedCommentsPostId, cloudPosts]);
-
-  // Combine live cloud posts + local posts + showcase inspiration
+  // Combine local posts + showcase inspiration (zero cloud queries)
   const combinedPosts = useMemo(() => {
-    const merged = [...cloudPosts, ...localPosts, ...SHOWCASE_POSTS];
+    const merged = [...localPosts, ...SHOWCASE_POSTS];
     const seen = new Set<string>();
     const unique: CommunityPost[] = [];
     for (const p of merged) {
@@ -399,11 +282,7 @@ const CommunityFeedInner: React.FC<CommunityViewProps> = ({
     }
 
     if (filter === 'meus') {
-      return unique.filter(
-        (p) =>
-          (firebaseUser && p.authorId === firebaseUser.uid) ||
-          p.authorId === 'local-athlete'
-      );
+      return unique.filter((p) => p.authorId === 'local-athlete');
     }
     if (filter === 'rapidos') {
       return [...unique].sort((a, b) => a.fastestKmPaceMinKm - b.fastestKmPaceMinKm);
@@ -412,162 +291,79 @@ const CommunityFeedInner: React.FC<CommunityViewProps> = ({
       return [...unique].sort((a, b) => b.distanceKm - a.distanceKm);
     }
     return unique;
-  }, [cloudPosts, localPosts, filter, firebaseUser]);
-
-  const handleGoogleSignIn = async () => {
-    setIsSigningIn(true);
-    setSyncNotice(null);
-    try {
-      await signInWithGoogle();
-    } catch {
-      setSyncNotice('Login Google cancelado ou bloqueado pelo navegador.');
-    } finally {
-      setIsSigningIn(false);
-    }
-  };
+  }, [localPosts, filter]);
 
   const handlePublishedPost = (post: CommunityPost) => {
-    if (post.isLocalOnly) {
-      setLocalPosts((prev) => {
-        const next = [post, ...prev].slice(0, 20);
-        try {
-          localStorage.setItem(LOCAL_POSTS_STORAGE_KEY, JSON.stringify(next));
-        } catch {
-          // Ignore storage quota errors
-        }
-        return next;
-      });
-    }
+    setLocalPosts((prev) => {
+      const next = [post, ...prev].slice(0, 20);
+      try {
+        localStorage.setItem(LOCAL_POSTS_STORAGE_KEY, JSON.stringify(next));
+      } catch {
+        // Ignore storage quota errors
+      }
+      return next;
+    });
     setFilter('todos');
   };
 
-  const handleToggleKudo = async (post: CommunityPost) => {
+  const handleToggleKudo = (post: CommunityPost) => {
     const alreadyLiked = likedPostIds.has(post.id);
-
-    // Local / showcase posts toggle immediately in memory
-    if (post.isLocalOnly || !firebaseUser) {
-      setLikedPostIds((prev) => {
-        const next = new Set(prev);
-        if (alreadyLiked) next.delete(post.id);
-        else next.add(post.id);
-        return next;
-      });
-      setLocalKudosBoost((prev) => ({
-        ...prev,
-        [post.id]: (prev[post.id] || 0) + (alreadyLiked ? -1 : 1),
-      }));
-      return;
-    }
-
-    // Cloud post: atomic batch write matching hardened firestore.rules Pillar 7
-    const postRef = doc(db, 'communityPosts', post.id);
-    const kudoRef = doc(db, 'communityPosts', post.id, 'kudos', firebaseUser.uid);
-
-    try {
-      const batch = writeBatch(db);
-      if (alreadyLiked) {
-        batch.delete(kudoRef);
-        batch.update(postRef, { kudosCount: Math.max(0, post.kudosCount - 1) });
-      } else {
-        batch.set(kudoRef, {
-          postId: post.id,
-          userId: firebaseUser.uid,
-          userName: (userProfile.name || firebaseUser.displayName || 'Atleta').slice(0, 80),
-          createdAt: serverTimestamp(),
-        });
-        batch.update(postRef, { kudosCount: post.kudosCount + 1 });
-      }
-      await batch.commit();
-
-      setLikedPostIds((prev) => {
-        const next = new Set(prev);
-        if (alreadyLiked) next.delete(post.id);
-        else next.add(post.id);
-        return next;
-      });
-    } catch (error) {
+    setLikedPostIds((prev) => {
+      const next = new Set(prev);
+      if (alreadyLiked) next.delete(post.id);
+      else next.add(post.id);
       try {
-        handleFirestoreError(error, OperationType.WRITE, `communityPosts/${post.id}/kudos`);
+        localStorage.setItem(LOCAL_LIKED_STORAGE_KEY, JSON.stringify(Array.from(next)));
       } catch {
-        setSyncNotice('Não foi possível registrar o aplauso agora.');
+        // Ignore
       }
-    }
+      return next;
+    });
+    setLocalKudosBoost((prev) => ({
+      ...prev,
+      [post.id]: alreadyLiked ? 0 : 1,
+    }));
   };
 
-  const handleAddComment = async (post: CommunityPost) => {
+  const handleAddComment = (post: CommunityPost) => {
     const trimmed = commentDraft.trim().slice(0, 240);
     if (!trimmed) return;
 
-    const authorName = (userProfile.name || firebaseUser?.displayName || 'Atleta').slice(0, 80);
-
-    if (post.isLocalOnly || !firebaseUser) {
-      const newLocalComment: CommunityComment = {
-        id: `c-${Date.now()}`,
-        postId: post.id,
-        authorId: firebaseUser?.uid || 'local-athlete',
-        authorName,
-        text: trimmed,
-        createdAtIso: new Date().toISOString(),
-      };
-      setCommentsByPost((prev) => ({
+    const authorName = (userProfile.name || 'Atleta').slice(0, 80);
+    const newLocalComment: CommunityComment = {
+      id: `c-${Date.now()}`,
+      postId: post.id,
+      authorId: 'local-athlete',
+      authorName,
+      text: trimmed,
+      createdAtIso: new Date().toISOString(),
+    };
+    setCommentsByPost((prev) => {
+      const updated = {
         ...prev,
         [post.id]: [...(prev[post.id] || []), newLocalComment],
-      }));
-      setCommentDraft('');
-      return;
-    }
-
-    setIsSubmittingComment(true);
-    try {
-      const batch = writeBatch(db);
-      const commentRef = doc(collection(db, 'communityPosts', post.id, 'comments'));
-      const postRef = doc(db, 'communityPosts', post.id);
-
-      batch.set(commentRef, {
-        postId: post.id,
-        authorId: firebaseUser.uid,
-        authorName,
-        text: trimmed,
-        createdAt: serverTimestamp(),
-      });
-      batch.update(postRef, { commentsCount: post.commentsCount + 1 });
-      await batch.commit();
-      setCommentDraft('');
-    } catch (error) {
+      };
       try {
-        handleFirestoreError(error, OperationType.CREATE, `communityPosts/${post.id}/comments`);
+        localStorage.setItem(LOCAL_COMMENTS_STORAGE_KEY, JSON.stringify(updated));
       } catch {
-        setSyncNotice('Não foi possível enviar o comentário.');
+        // Ignore
       }
-    } finally {
-      setIsSubmittingComment(false);
-    }
+      return updated;
+    });
+    setCommentDraft('');
   };
 
-  const handleDeletePost = async (post: CommunityPost) => {
-    if (post.isLocalOnly) {
-      setLocalPosts((prev) => {
-        const next = prev.filter((item) => item.id !== post.id);
-        try {
-          localStorage.setItem(LOCAL_POSTS_STORAGE_KEY, JSON.stringify(next));
-        } catch {
-          // Ignore
-        }
-        return next;
-      });
-      return;
-    }
-
-    if (!firebaseUser || post.authorId !== firebaseUser.uid) return;
-    try {
-      await deleteDoc(doc(db, 'communityPosts', post.id));
-    } catch (error) {
+  const handleDeletePost = (post: CommunityPost) => {
+    if (post.authorId !== 'local-athlete') return;
+    setLocalPosts((prev) => {
+      const next = prev.filter((item) => item.id !== post.id);
       try {
-        handleFirestoreError(error, OperationType.DELETE, `communityPosts/${post.id}`);
+        localStorage.setItem(LOCAL_POSTS_STORAGE_KEY, JSON.stringify(next));
       } catch {
-        setSyncNotice('Não foi possível excluir a publicação.');
+        // Ignore
       }
-    }
+      return next;
+    });
   };
 
   const handleDownloadPostImage = async (post: CommunityPost) => {
@@ -607,9 +403,9 @@ const CommunityFeedInner: React.FC<CommunityViewProps> = ({
         <div className="space-y-2 max-w-2xl">
           <div className="flex items-center gap-2 text-xs text-slate-400">
             <Users className="w-4 h-4 text-cyan-400" />
-            <span>Comunidade Interna RUN360X</span>
+            <span>Comunidade RUN360X</span>
             <span aria-hidden="true">·</span>
-            <span>{firebaseUser ? 'Sincronizado Ao Vivo' : 'Modo Visualização'}</span>
+            <span>Armazenamento Local Gratuito</span>
             <span aria-hidden="true">·</span>
             <span className="tabular-nums">{combinedPosts.length} conquistas no feed</span>
           </div>
@@ -619,7 +415,7 @@ const CommunityFeedInner: React.FC<CommunityViewProps> = ({
           </h2>
 
           <p className={`text-sm leading-relaxed ${isLight ? 'text-slate-600' : 'text-slate-300'}`}>
-            Tire uma foto ao vivo com suas métricas flutuantes — quilometragem, pace/km, km mais rápido, velocidade média e mini mapa de percurso — e conecte-se com outros corredores do clube.
+            Tire uma foto ao vivo com suas métricas flutuantes — quilometragem, pace/km, km mais rápido, velocidade média e mini mapa de percurso — salve em PNG HD ou publique no seu mural.
           </p>
         </div>
 
@@ -652,36 +448,6 @@ const CommunityFeedInner: React.FC<CommunityViewProps> = ({
             <Shield className="w-4 h-4" />
             <span>Criar Equipe</span>
           </button>
-
-          {firebaseUser ? (
-            <button
-              type="button"
-              onClick={() => signOutFromGoogle()}
-              className={`min-h-[48px] px-4 py-2.5 rounded-2xl text-xs font-semibold border flex items-center gap-2 transition cursor-pointer whitespace-nowrap ${
-                isLight
-                  ? 'bg-slate-100 hover:bg-slate-200 border-slate-300 text-slate-700'
-                  : 'bg-slate-950 hover:bg-slate-800 border-slate-700 text-slate-300'
-              }`}
-              title={`Conectado como ${firebaseUser.email || firebaseUser.displayName}`}
-            >
-              <LogOut className="w-4 h-4" />
-              <span>{firebaseUser.displayName?.split(' ')[0] || 'Sair'}</span>
-            </button>
-          ) : (
-            <button
-              type="button"
-              disabled={isSigningIn}
-              onClick={handleGoogleSignIn}
-              className={`min-h-[48px] px-4 py-2.5 rounded-2xl text-xs font-bold border flex items-center gap-2 transition cursor-pointer whitespace-nowrap ${
-                isLight
-                  ? 'bg-white hover:bg-slate-50 border-slate-300 text-slate-800'
-                  : 'bg-slate-950 hover:bg-slate-800 border-cyan-500/40 text-cyan-300'
-              }`}
-            >
-              {isSigningIn ? <Loader2 className="w-4 h-4 animate-spin" /> : <LogIn className="w-4 h-4" />}
-              <span>Conectar com Google</span>
-            </button>
-          )}
         </div>
       </section>
 
@@ -718,12 +484,6 @@ const CommunityFeedInner: React.FC<CommunityViewProps> = ({
         ))}
       </div>
 
-      {syncNotice && (
-        <div className="p-3.5 rounded-2xl border border-amber-500/40 bg-amber-500/10 text-xs text-amber-300">
-          {syncNotice}
-        </div>
-      )}
-
       {subTab === 'equipes' && (
         <CommunityTeamsSection
           teams={teamsStore.teams}
@@ -735,7 +495,7 @@ const CommunityFeedInner: React.FC<CommunityViewProps> = ({
           onAddMember={teamsStore.addMemberToTeam}
           onRemoveMember={teamsStore.removeMemberFromTeam}
           onDeleteTeam={teamsStore.deleteTeam}
-          creatorDisplayName={userProfile.name?.trim() || firebaseUser?.displayName || 'Atleta RUN360X'}
+          creatorDisplayName={userProfile.name?.trim() || 'Atleta RUN360X'}
           externalOpenCreate={openCreateTeamTrigger}
           onClearExternalOpenCreate={() => setOpenCreateTeamTrigger(false)}
           externalInspectTeamId={targetTeamId}
@@ -832,9 +592,7 @@ const CommunityFeedInner: React.FC<CommunityViewProps> = ({
             const postComments = commentsByPost[post.id] || [];
             const displayCommentsCount = Math.max(post.commentsCount, postComments.length);
             const isCommentsOpen = expandedCommentsPostId === post.id;
-            const canDelete =
-              (post.isLocalOnly && post.authorId === 'local-athlete') ||
-              (!post.isLocalOnly && firebaseUser?.uid === post.authorId);
+            const canDelete = post.authorId === 'local-athlete';
 
             return (
               <article
@@ -1052,7 +810,6 @@ const CommunityFeedInner: React.FC<CommunityViewProps> = ({
       {showCameraModal && (
         <CameraShareComposerModal
           userProfile={userProfile}
-          firebaseUser={firebaseUser}
           initialWorkout={initialWorkoutToShare}
           onClose={() => setShowCameraModal(false)}
           onPublished={handlePublishedPost}
